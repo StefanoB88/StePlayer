@@ -23,7 +23,12 @@ import platform.Foundation.NSUserDomainMask
 class ApplePlatform(
     override val credentialStore: CredentialStore,
     override val defaultUserAgent: String,
-    /** tvOS has no persistent storage guarantees: use Caches there. */
+    /**
+     * tvOS: a physical Apple TV only lets apps write to Library/Caches (and tmp). Library/Application Support,
+     * SQLiter's default database folder, doesn't exist there and can't be created, while the simulator allows
+     * it: the database open failed on device only and the app stayed on the launch spinner forever (App Review
+     * 2.1(a), tvOS 1.0.0 build 1). Database and downloads go to Caches there.
+     */
     private val useCachesForDownloads: Boolean = false,
 ) : PlatformDependencies {
 
@@ -38,6 +43,8 @@ class ApplePlatform(
                 // WAL: readers never block the writer (lists stay responsive during sync/EPG import).
                 journalMode = JournalMode.WAL,
                 extendedConfig = DatabaseConfiguration.Extended(
+                    // null = SQLiter's default (Library/Application Support/databases) on iOS.
+                    basePath = if (useCachesForDownloads) cachesSubdirectory("databases") else null,
                     foreignKeyConstraints = true,
                     // Crash-safe with WAL; no fsync per transaction.
                     synchronousFlag = SynchronousFlag.NORMAL,
@@ -64,12 +71,19 @@ class ApplePlatform(
 
     override val downloadsDirectory: String
         get() {
-            val dir = if (useCachesForDownloads) NSCachesDirectory else NSApplicationSupportDirectory
-            val base = NSSearchPathForDirectoriesInDomains(dir, NSUserDomainMask, true).first() as String
+            if (useCachesForDownloads) return cachesSubdirectory("Downloads")
+            val base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String
             val path = "$base/Downloads"
             NSFileManager.defaultManager.createDirectoryAtPath(path, true, null, null)
             return path
         }
+
+    private fun cachesSubdirectory(name: String): String {
+        val base = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String
+        val path = "$base/$name"
+        NSFileManager.defaultManager.createDirectoryAtPath(path, true, null, null)
+        return path
+    }
 
     override val prefersHlsLive: Boolean = true
 }

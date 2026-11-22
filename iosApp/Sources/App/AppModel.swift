@@ -91,7 +91,10 @@ final class AppModel {
         let isTV = false
         let ua = "StePlayer/1.0 (iOS)"
         #endif
+        #if os(iOS)
+        // tvOS: no backups, and Application Support can't be created on a real Apple TV (the database lives in Caches there).
         Self.excludeDatabaseFromBackup()
+        #endif
         let platform = ApplePlatform(credentialStore: KeychainCredentialStore(), defaultUserAgent: ua, useCachesForDownloads: isTV)
         downloadsDirectory = platform.downloadsDirectory
         core = StePlayerCore(platform: platform)

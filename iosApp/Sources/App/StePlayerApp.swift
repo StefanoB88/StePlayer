@@ -31,7 +31,7 @@ struct RootView: View {
             Theme.background.ignoresSafeArea()
             switch model.phase {
             case .launching:
-                ProgressView().tint(Theme.primary)
+                LaunchingView()
             case .onboarding:
                 OnboardingFlow()
                     .transition(.opacity)
@@ -90,6 +90,34 @@ struct RootView: View {
         .fullScreenCover(item: $model.playing) { item in
             PlayerScreen(item: item)
                 .environment(model)
+        }
+    }
+}
+
+/// Startup spinner (opening the local database takes a moment). If the saved lists still can't be read after a
+/// while (local storage unavailable or full), it says so instead of spinning forever (App Review 2.1(a)).
+private struct LaunchingView: View {
+    @State private var stuck = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            if stuck {
+                Text("Impossibile avviare StePlayer")
+                    .font(AppFont.titleMedium)
+                    .foregroundStyle(Theme.textPrimary)
+                Text("Non è stato possibile leggere i dati salvati su questo dispositivo. Chiudi e riapri l'app; se il problema continua, libera spazio sul dispositivo.")
+                    .font(AppFont.bodyMedium)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 640)
+            } else {
+                ProgressView().tint(Theme.primary)
+            }
+        }
+        .padding(.horizontal, 32)
+        .task {
+            try? await Task.sleep(for: .seconds(15))
+            stuck = true
         }
     }
 }
