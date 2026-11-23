@@ -97,6 +97,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.remember
+import com.steplayer.app.ui.components.enterOnSelected
 
 @Immutable
 data class LiveState(
@@ -298,8 +302,11 @@ private fun CategoryRail(items: List<ChipItem>, selected: String?, onSelect: (St
         val index = items.indexOfFirst { it.id == selected }
         if (index > 0) railState.scrollToItem((index - 2).coerceAtLeast(0))
     }
+    val selectedFocus = remember { FocusRequester() }
     LazyColumn(
-        modifier.background(Palette.Surface.copy(alpha = 0.5f)),
+        // TV: D-pad left from the channels lands on the current category, not the nearest row.
+        modifier.background(Palette.Surface.copy(alpha = 0.5f))
+            .enterOnSelected(railState, items.indexOfFirst { it.id == selected }, selectedFocus, leadingItems = 2),
         state = railState,
         contentPadding = PaddingValues(vertical = 6.dp, horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -310,6 +317,7 @@ private fun CategoryRail(items: List<ChipItem>, selected: String?, onSelect: (St
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
                     .focusHighlight(shape, 1.03f)
                     .clip(shape)
                     .background(if (isSelected) Palette.Accent.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent)

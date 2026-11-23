@@ -5,11 +5,16 @@ import Shared
 /// Android `DownloadsScreen` (the Android-only battery tip is not applicable on iOS).
 struct DownloadsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var downloads: [Download]?
 
     var body: some View {
         VStack(spacing: 0) {
-            AppTopBar(title: "Download", large: true)
+            AppTopBar(title: "Download", large: true) {
+                // iPhone in landscape: the side rail shows only the tabs, so search and settings live in the top bar
+                // like on the other tabs (portrait keeps its plain bar, iPad has them in the full rail).
+                if verticalSizeClass == .compact { SearchSettingsActions() }
+            }
             if let items = downloads {
                 if items.isEmpty {
                     EmptyState(symbol: "arrow.down.to.line", text: "Nessun download. Scarica film ed episodi per guardarli offline.")

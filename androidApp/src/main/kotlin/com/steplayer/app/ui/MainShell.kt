@@ -66,6 +66,8 @@ import com.steplayer.app.ui.theme.LocalIsTv
 import com.steplayer.app.ui.theme.Palette
 import com.steplayer.app.ui.vod.MoviesScreen
 import com.steplayer.app.ui.vod.SeriesScreen
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 
 enum class Tab(val label: Int, val icon: ImageVector) {
     HOME(R.string.nav_home, Icons.Rounded.Home),
@@ -183,9 +185,15 @@ private fun NavRail(
 ) {
     // Settings sits at the bottom when everything fits; on short screens (phone in landscape: ~400 dp,
     // TV with a larger font) the rail scrolls instead of clipping the last items.
-    BoxWithConstraints(modifier.fillMaxHeight().width(92.dp).background(Palette.Surface)) {
+    val isTv = LocalIsTv.current
+    BoxWithConstraints(
+        modifier.fillMaxHeight().width(92.dp).background(Palette.Surface)
+            // TV: D-pad LEFT into the rail lands on the current section, not on the nearest item ("Cerca" from the
+            // top of a screen), which cost an extra press to reach the next section.
+            .then(if (isTv) Modifier.focusProperties { onEnter = { runCatching { focusRequesters.getValue(selected).requestFocus() } } }.focusGroup() else Modifier),
+    ) {
         // Phone in landscape (~360 dp of usable height): icons only, no logo, so every tab stays visible.
-        val compact = !LocalIsTv.current && maxHeight < 480.dp
+        val compact = !isTv && maxHeight < 480.dp
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())

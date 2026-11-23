@@ -55,6 +55,9 @@ import com.steplayer.app.R
 import com.steplayer.app.ui.theme.Dimens
 import com.steplayer.app.ui.theme.LocalIsTv
 import com.steplayer.app.ui.theme.Palette
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 
 /**
  * Network artwork with a tasteful placeholder (initials on a gradient) and no layout jank.
@@ -254,9 +257,12 @@ fun CategoryChips(
         val idx = items.indexOfFirst { it.id == selectedId }
         if (idx >= 0 && idx !in state.layoutInfo.visibleItemsInfo.map { it.index }) state.scrollToItem(idx)
     }
+    val selectedFocus = remember { FocusRequester() }
     LazyRow(
         state = state,
-        modifier = modifier,
+        // Full width: with only a few chips the row ended after the last one, and D-pad UP from the posters on the
+        // right (or DOWN from the search field) jumped over it. TV: D-pad into the row lands on the current category / season.
+        modifier = modifier.fillMaxWidth().enterOnSelected(state, items.indexOfFirst { it.id == selectedId }, selectedFocus),
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -265,7 +271,9 @@ fun CategoryChips(
             val shape = RoundedCornerShape(50)
             Box(
                 Modifier
-                    .focusHighlight(shape, 1.04f)
+                    .then(if (selected) Modifier.focusRequester(selectedFocus) else Modifier)
+                    // The selected chip is filled with the accent gradient: an accent ring on it was invisible. White ring there.
+                    .focusHighlight(shape, 1.04f, brush = if (selected) SolidColor(Palette.TextPrimary) else Palette.AccentGradient)
                     .clip(shape)
                     .then(if (selected) Modifier.background(Palette.AccentGradient) else Modifier.background(Palette.SurfaceElevated))
                     .clickable { onSelect(item.id) }

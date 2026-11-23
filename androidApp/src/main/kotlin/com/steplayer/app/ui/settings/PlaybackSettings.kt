@@ -2,14 +2,13 @@ package com.steplayer.app.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,16 +39,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,8 +62,10 @@ import com.steplayer.app.ui.components.PrimaryButton
 import com.steplayer.app.ui.components.ProgressBar
 import com.steplayer.app.ui.components.SecondaryButton
 import com.steplayer.app.ui.components.focusHighlight
+import com.steplayer.app.ui.components.requestFocusWhenReady
 import com.steplayer.app.ui.nav.AppActions
 import com.steplayer.app.ui.rememberApp
+import com.steplayer.app.ui.theme.LocalIsTv
 import com.steplayer.app.ui.theme.Palette
 import com.steplayer.app.ui.toast
 import com.steplayer.shared.diagnostics.ConnectionTestState
@@ -86,21 +94,35 @@ fun bufferLabel(mode: BufferMode) = stringResource(
     },
 )
 
-/** Chip-style single choice, D-pad friendly. */
+/**
+ * Chip-style single choice, D-pad friendly: moving into the row with the D-pad lands on the selected chip,
+ * not on whichever chip happens to be geometrically closest.
+ * [selectedFocus]: attached to the selected chip, so a screen can open with focus on the current value.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun <T> ChoiceRow(title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+fun <T> ChoiceRow(title: String, options: List<Pair<T, String>>, selected: T, selectedFocus: FocusRequester? = null, onSelect: (T) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge, color = Palette.TextSecondary)
         Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val selectedRequester = selectedFocus ?: remember { FocusRequester() }
+        FlowRow(
+            // D-pad into the row (UP/DOWN from the row above/below) always lands on the current value.
+            Modifier.focusProperties { onEnter = { selectedRequester.requestFocus() } }.focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             options.forEach { (value, label) ->
                 val sel = value == selected
                 val shape = RoundedCornerShape(50)
                 // Fixed height, single line, text centred: scripts with tall glyphs (e.g. Arabic)
                 // would otherwise make their chip taller than the others.
                 Box(
-                    Modifier.height(ChipHeight).focusHighlight(shape, 1.04f).clip(shape)
+                    Modifier.height(ChipHeight)
+                        .then(if (sel) Modifier.focusRequester(selectedRequester) else Modifier)
+                        // Selected chip is filled with the accent gradient: an accent ring on it was invisible, so the
+                        // current choice never looked focused. White ring there.
+                        .focusHighlight(shape, 1.04f, brush = if (sel) SolidColor(Palette.TextPrimary) else Palette.AccentGradient).clip(shape)
                         .then(if (sel) Modifier.background(Palette.AccentGradient) else Modifier.background(Palette.SurfaceElevated))
                         .clickable { onSelect(value) }
                         .padding(horizontal = 14.dp),
@@ -138,27 +160,33 @@ private fun Card(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 fun SubtitleSettingsScreen(actions: AppActions) {
     val app = rememberApp()
-    val settings by app.core.playerPreferences.settings.collectAsStateWithLifecycle(PlayerSettings())
+    val loaded by app.core.playerPreferences.settings.collectAsStateWithLifecycle(null)
+    val settings = loaded ?: PlayerSettings()
     val scope = rememberCoroutineScope()
     fun update(t: (PlayerSettings) -> PlayerSettings) = scope.launch { app.core.playerPreferences.update(t) }
     val style = settings.subtitleStyle
     val deviceLabel = stringResource(R.string.lang_device)
     val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 600
+    // TV: open with focus on the current subtitle mode (visible ring), not on nothing: otherwise the first
+    // D-pad press only moved focus into the page, and the current choice wasn't shown as focused.
+    val isTv = LocalIsTv.current
+    val initialFocus = remember { FocusRequester() }
+    // Only once the saved values are on screen, or focus would land on the default chip.
+    if (isTv && loaded != null) LaunchedEffect(Unit) { initialFocus.requestFocusWhenReady() }
 
     Column(Modifier.fillMaxSize().background(Palette.Background)) {
         AppTopBar(stringResource(R.string.settings_subtitles), onBack = actions::back)
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        // Short screens (TV, landscape): a smaller preview pinned on top, visible while changing the options below.
+        // Pinned OUTSIDE the list, not as a sticky header: on TV the list scrolls the focused row to ~30 % of its
+        // height, which put the focused chip (current mode, current language) right under the header, hidden.
+        if (short) {
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                SubtitlePreview(settings, Modifier.height(170.dp).aspectRatio(16f / 9f))
+            }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                // Short screens (TV, landscape): a smaller preview pinned on top, visible while changing the options below.
-                if (short) {
-                    stickyHeader(key = "preview") {
-                        Box(Modifier.fillMaxWidth().background(Palette.Background).padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
-                            SubtitlePreview(settings, Modifier.height(170.dp).aspectRatio(16f / 9f))
-                        }
-                    }
-                } else {
-                    item { SubtitlePreview(settings, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) }
-                }
+                if (!short) item { SubtitlePreview(settings, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) }
                 item {
                     Card {
                         ChoiceRow(
@@ -169,6 +197,7 @@ fun SubtitleSettingsScreen(actions: AppActions) {
                                 SubtitleMode.ALWAYS to stringResource(R.string.sub_mode_always),
                             ),
                             settings.subtitleMode,
+                            selectedFocus = initialFocus,
                         ) { m -> update { it.copy(subtitleMode = m) } }
                         ChoiceRow(
                             stringResource(R.string.sub_language),

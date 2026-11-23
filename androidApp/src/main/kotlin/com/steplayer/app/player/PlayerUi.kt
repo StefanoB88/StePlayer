@@ -108,6 +108,7 @@ import com.steplayer.app.ui.components.ProgressBar
 import com.steplayer.app.ui.components.RoundIconButton
 import com.steplayer.app.ui.components.SecondaryButton
 import com.steplayer.app.ui.components.focusHighlight
+import com.steplayer.app.ui.components.requestFocusWhenReady
 import com.steplayer.app.ui.components.rememberNow
 import com.steplayer.app.ui.theme.LocalIsTv
 import com.steplayer.app.ui.theme.Palette
@@ -134,6 +135,9 @@ fun PlayerScreen(
     val interaction by controller.interaction.collectAsStateWithLifecycle()
     val isTv = LocalIsTv.current
     var sheet by remember { mutableStateOf<Sheet?>(null) }
+    // Subtitles menu: the entry last opened, focused again when its sub-page closes back to the menu.
+    var textMenuIndex by remember { mutableStateOf(0) }
+    LaunchedEffect(sheet == null) { if (sheet == null) textMenuIndex = 0 }
     // Spinner only for loads longer than ~300 ms: quick zaps/seeks don't flash it.
     val loading = rememberDelayedTrue(ui.buffering && !ui.blocking && ui.castDevice == null)
     // One clock for every EPG progress bar of the player (redraw only, no recomposition).
@@ -268,8 +272,9 @@ fun PlayerScreen(
                 MenuDialog(
                     stringResource(R.string.subtitles),
                     entries.map { it.first },
-                    onSelect = { i -> sheet = entries[i].second ?: Sheet.TEXT },
+                    onSelect = { i -> textMenuIndex = i; sheet = entries[i].second ?: Sheet.TEXT },
                     onDismiss = { sheet = null },
+                    initialIndex = textMenuIndex,
                 )
             }
             Sheet.SUB_SIZE -> {
@@ -667,16 +672,24 @@ private fun ErrorOverlay(title: String, message: String, onRetry: () -> Unit, on
 
 @Composable
 private fun OptionsDialog(title: String, options: List<Pair<String, Boolean>>, onSelect: (Int) -> Unit, onDismiss: () -> Unit) {
+    // D-pad: focus opens on the current choice (highlighted and scrolled into view), so OK confirms
+    // it and a single UP/DOWN moves one row. Without this nothing was focused and the first press
+    // only moved focus into the dialog.
+    val initial = remember { options.indexOfFirst { it.second }.coerceAtLeast(0) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (initial - 2).coerceAtLeast(0))
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { initialFocus.requestFocusWhenReady() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            LazyColumn {
+            LazyColumn(state = listState) {
                 itemsIndexed(options) { i, (label, selected) ->
                     val shape = RoundedCornerShape(10.dp)
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .then(if (i == initial) Modifier.focusRequester(initialFocus) else Modifier)
                             .focusHighlight(shape, 1.01f)
                             .clip(shape)
                             .clickable { onSelect(i); onDismiss() }
@@ -690,9 +703,17 @@ private fun OptionsDialog(title: String, options: List<Pair<String, Boolean>>, o
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = { DialogCancelButton(onDismiss) },
         containerColor = Palette.SurfaceElevated,
     )
+}
+
+/** Dialog "Cancel" with the app's visible focus ring (the stock TextButton focus tint is barely visible on TV). */
+@Composable
+private fun DialogCancelButton(onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.focusHighlight(RoundedCornerShape(20.dp), 1.04f)) {
+        Text(stringResource(R.string.cancel))
+    }
 }
 
 /** Phone/tablet: swipe up = next channel, swipe down = previous. */
@@ -766,7 +787,11 @@ private fun BusyDialog(busy: AcquireResult.Denied, onPauseDownloads: () -> Unit,
 }
 
 @Composable
-private fun MenuDialog(title: String, items: List<String>, onSelect: (Int) -> Unit, onDismiss: () -> Unit) {
+private fun MenuDialog(title: String, items: List<String>, onSelect: (Int) -> Unit, onDismiss: () -> Unit, initialIndex: Int = 0) {
+    // D-pad: open with an entry already focused (the first, or the one the user came back from).
+    val initial = remember { initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)) }
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { initialFocus.requestFocusWhenReady() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -778,12 +803,14 @@ private fun MenuDialog(title: String, items: List<String>, onSelect: (Int) -> Un
                     Text(
                         label,
                         style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.fillMaxWidth().focusHighlight(shape, 1.01f).clip(shape).clickable { onSelect(i) }.padding(vertical = 12.dp, horizontal = 8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .then(if (i == initial) Modifier.focusRequester(initialFocus) else Modifier)
+                            .focusHighlight(shape, 1.01f).clip(shape).clickable { onSelect(i) }.padding(vertical = 12.dp, horizontal = 8.dp),
                     )
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = { DialogCancelButton(onDismiss) },
         containerColor = Palette.SurfaceElevated,
     )
 }

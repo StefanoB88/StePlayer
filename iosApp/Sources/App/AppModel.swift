@@ -118,12 +118,15 @@ final class AppModel {
         // `=0` on iPad: back to portrait (the simulator keeps the last orientation). Also without a demo list, for
         // the onboarding screens of a fresh install.
         if let value = env["STEPLAYER_DEMO_LANDSCAPE"] {
+            // `STEPLAYER_DEMO_LANDSCAPE_DELAY=<s>`: rotate later (a running screen turning, like a real rotation).
+            let delay = env["STEPLAYER_DEMO_LANDSCAPE_DELAY"].flatMap(Double.init) ?? 1
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(delay))
                 if UIDevice.current.userInterfaceIdiom == .pad {
                     AppDelegate.demoForcePadOrientation(landscape: value == "1")
-                } else if value == "1" {
-                    AppDelegate.lockOrientation(.allButUpsideDown, rotateTo: .landscapeRight)
+                } else if value == "1" || value == "left" {
+                    // `=left`: the other landscape side (Dynamic Island / notch on the right instead of the left).
+                    AppDelegate.lockOrientation(.allButUpsideDown, rotateTo: value == "left" ? .landscapeLeft : .landscapeRight)
                 }
             }
         }
@@ -533,9 +536,12 @@ enum DemoHooks {
     static let query = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_QUERY"]
     /// `STEPLAYER_DEMO_ONBOARDING_ADD=1` (fresh install, no list): opens the onboarding "add list" form directly.
     static let onboardingAdd = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_ONBOARDING_ADD"] == "1"
+    /// `STEPLAYER_DEMO_FOCUS=1`: focuses the Live / Film / Serie search bar (keyboard layout checks).
+    static let focusSearch = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_FOCUS"] == "1"
     #else
     static let category: String? = nil
     static let query: String? = nil
     static let onboardingAdd = false
+    static let focusSearch = false
     #endif
 }

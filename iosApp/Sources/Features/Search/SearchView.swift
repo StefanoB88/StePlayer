@@ -473,6 +473,9 @@ struct SectionSearchField: View {
         .frame(minHeight: Theme.isTV ? 66 : 40)
         .background(Theme.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(focused ? Theme.primary : Theme.outline, lineWidth: focused ? 2 : 1))
+        .onAppear {
+            if DemoHooks.focusSearch { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { focused = true } }
+        }
     }
 }
 

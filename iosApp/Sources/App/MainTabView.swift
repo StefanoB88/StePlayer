@@ -189,17 +189,18 @@ private struct NavRail: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
             } else {
-                VStack(spacing: 6) {
-                    BrandMark(size: 44)
-                    Spacer().frame(height: 16)
-                    RailItem(symbol: "magnifyingglass", label: "Cerca", selected: false) { app.open(.search) }
-                    ForEach(AppTab.visible, id: \.self) { tab in
-                        RailItem(symbol: tab.symbol, label: tab.title, selected: tab == app.tab) { app.tab = tab }
-                    }
-                    Spacer(minLength: 0)
-                    RailItem(symbol: "gearshape.fill", label: "Impostazioni", selected: false) { app.open(.settings) }
+                #if os(iOS)
+                // A rail taller than its window (iPad Split View / Stage Manager, or any short window whose height
+                // is not "compact") must not grow the shell past the screen: that pushed the top bar, the search
+                // field and the category chips above the top edge. Too short for the full column: it scrolls.
+                ViewThatFits(in: .vertical) {
+                    fullRail
+                    ScrollView(showsIndicators: false) { fullRail.frame(maxWidth: .infinity) }
+                        .scrollBounceBehavior(.basedOnSize)
                 }
-                .padding(.vertical, 16)
+                #else
+                fullRail
+                #endif
             }
         }
         .frame(width: Theme.isTV ? 150 : 92)
@@ -209,6 +210,21 @@ private struct NavRail: View {
         #if os(tvOS)
         .focusSection()
         #endif
+    }
+
+    /// Tablet / TV rail: brand, search, tabs, settings at the bottom.
+    private var fullRail: some View {
+        VStack(spacing: 6) {
+            BrandMark(size: 44)
+            Spacer().frame(height: 16)
+            RailItem(symbol: "magnifyingglass", label: "Cerca", selected: false) { app.open(.search) }
+            ForEach(AppTab.visible, id: \.self) { tab in
+                RailItem(symbol: tab.symbol, label: tab.title, selected: tab == app.tab) { app.tab = tab }
+            }
+            Spacer(minLength: 0)
+            RailItem(symbol: "gearshape.fill", label: "Impostazioni", selected: false) { app.open(.settings) }
+        }
+        .padding(.vertical, 16)
     }
 }
 
