@@ -27,6 +27,9 @@ protocol PlayerEngine: AnyObject {
     var view: UIView { get }
     var isPlaying: Bool { get }
     var isBuffering: Bool { get }
+    /// Paused on purpose (not opening, seeking or buffering): lets the view model notice a pause/resume that came
+    /// from outside the app's buttons (Picture in Picture controls, an AirPlay receiver's remote, end of the video).
+    var isPaused: Bool { get }
     /// Seconds.
     var currentTime: Double { get }
     /// Seconds, 0 when unknown or live.

@@ -13,7 +13,10 @@ final class PlayerViewModel {
     private(set) var engine: PlayerEngine?
     private(set) var engineGeneration = 0
 
-    var isPlaying = false
+    /// What the play/pause button shows: the user's intent (play unless paused by the user or the system), NOT the
+    /// engine's moment-to-moment state. Opening, seeking and buffering briefly report "not playing": mirroring that
+    /// made the button flip 2-3 times on its own at every start and seek. Buffering has its own indicator.
+    private(set) var isPlaying = true
     private(set) var isBuffering = true
     /// The loading spinner: shown only when buffering lasts more than 300 ms (no flicker on fast starts/zaps).
     private(set) var spinnerVisible = false
@@ -77,6 +80,13 @@ final class PlayerViewModel {
     @ObservationIgnored private var resumeAfterInterruption = false
     /// Between `start()` and the engine opening the stream (resolve, lease, probe): counts as buffering.
     @ObservationIgnored private var isStarting = false
+    /// Since when the engine has disagreed with the intent (paused or resumed from outside the app's buttons).
+    @ObservationIgnored private var externalChangeSince: Date?
+    /// Last play/pause/seek from the user: engine states right after it are transitional and never followed.
+    @ObservationIgnored private var lastTransportAction = Date.distantPast
+    /// Where the last seek is going, until the engine's clock gets there (its time lags behind the seek: without
+    /// this the position jumped back for a moment, and a second ±10 s counted from the old position).
+    @ObservationIgnored private var seekTarget: (seconds: Double, at: Date)?
     @ObservationIgnored private var spinnerTask: Task<Void, Never>?
     /// Completes when the previous engine has really closed its stream and its lease was released.
     @ObservationIgnored private var teardownDone: Task<Void, Never>?
@@ -178,6 +188,9 @@ final class PlayerViewModel {
         setBuffering(true)
         userPaused = false
         systemPaused = false
+        isPlaying = true
+        externalChangeSince = nil
+        seekTarget = nil
         nextEpisodeCountdown = nil
         countdownTask?.cancel()
         startTimer()
@@ -325,9 +338,32 @@ final class PlayerViewModel {
     private func syncEngineState() {
         guard let engine, !isClosed else { return }
         if scrubbing { setBuffering(false); return } // engine silenced on purpose: keep the play/pause button as it was
-        let playing = engine.isPlaying
-        if isPlaying != playing { isPlaying = playing }
+        followExternalPlayPause(engine)
+        let intent = !userPaused && !systemPaused
+        if isPlaying != intent { isPlaying = intent }
         setBuffering(isStarting || (isStreaming && engine.isBuffering))
+    }
+
+    /// Picture in Picture controls, an AirPlay receiver's remote or the end of the video can pause/resume the engine
+    /// without our buttons: the button follows, but only once the disagreement has lasted a second with no user
+    /// action in between, so transitional engine states (opening, seeking, buffering) never flip it.
+    private func followExternalPlayPause(_ engine: PlayerEngine) {
+        let intent = !userPaused && !systemPaused
+        let disagrees = intent ? engine.isPaused : engine.isPlaying
+        guard disagrees, !isStarting, isStreaming, Date().timeIntervalSince(lastTransportAction) > 1.5 else {
+            externalChangeSince = nil
+            return
+        }
+        guard let since = externalChangeSince else { externalChangeSince = Date(); return }
+        guard Date().timeIntervalSince(since) >= 1 else { return }
+        externalChangeSince = nil
+        if intent {
+            userPaused = true
+        } else {
+            userPaused = false
+            systemPaused = false
+        }
+        watchdog.reset()
     }
 
     /// A stream is open and healthy-or-loading (not failed, not waiting for a retry).
@@ -591,22 +627,28 @@ final class PlayerViewModel {
 
     // MARK: Transport
 
+    /// Decided on the intent shown by the button, never on the engine's momentary state: a tap while the stream is
+    /// opening or buffering (engine "not playing" yet) used to send play again instead of pause.
     func togglePlay() {
         interaction()
         guard let engine else { return }
-        if engine.isPlaying {
+        lastTransportAction = Date()
+        externalChangeSince = nil
+        if isPlaying {
             engine.pause()
             userPaused = true
         } else {
             engine.play()
             userPaused = false
             systemPaused = false
-            watchdog.reset()
         }
-        isPlaying.toggle()
+        watchdog.reset()
+        isPlaying = !userPaused && !systemPaused
+        setBuffering(isPlaying && isStreaming && engine.isBuffering)
     }
 
-    func seek(by delta: Double) { seek(to: currentTime + delta) }
+    /// Counted from where the previous seek is going, so quick repeated taps add up (+10, +10 = +20).
+    func seek(by delta: Double) { seek(to: (seekTarget?.seconds ?? currentTime) + delta) }
 
     /// Seek bar being dragged: the video follows the finger. Play/pause, the stall watchdog and the spinner
     /// ignore the silenced engine until `endScrub`.
@@ -624,6 +666,7 @@ final class PlayerViewModel {
         if scrubbing {
             engine?.endScrub()
             scrubbing = false
+            lastTransportAction = Date()
             watchdog.reset()
         }
         if let seconds { seek(to: seconds) }
@@ -634,6 +677,8 @@ final class PlayerViewModel {
         let target = duration > 0 ? min(max(0, seconds), duration - 1) : max(0, seconds)
         engine?.seek(to: target)
         currentTime = target
+        seekTarget = (target, Date())
+        lastTransportAction = Date()
         watchdog.reset()
     }
 
@@ -776,7 +821,11 @@ final class PlayerViewModel {
         guard let engine, !isClosed else { return }
         let streaming = isStreaming
         syncEngineState()
-        let t = engine.currentTime
+        var t = engine.currentTime
+        if let target = seekTarget {
+            // Keep showing the target until the engine's clock arrives there (or the seek clearly gave up).
+            if abs(t - target.seconds) < 2 || Date().timeIntervalSince(target.at) > 5 { seekTarget = nil } else { t = target.seconds }
+        }
         if currentTime != t { currentTime = t }
         let d = engine.duration
         if duration != d { duration = d }

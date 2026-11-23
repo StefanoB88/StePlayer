@@ -75,6 +75,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     var view: UIView { layerView }
     var isPlaying: Bool { player.timeControlStatus == .playing }
     var isBuffering: Bool { player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+    var isPaused: Bool { !scrubbing && player.currentItem?.status == .readyToPlay && player.timeControlStatus == .paused }
     var isExternalPlaybackActive: Bool { player.isExternalPlaybackActive }
     var currentTime: Double {
         let t = player.currentTime().seconds

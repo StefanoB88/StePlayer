@@ -35,6 +35,12 @@ enum SyncPopup: Equatable {
     case failed(String)
 }
 
+/// "Nuova versione disponibile": the version published on the App Store and the app's page there.
+struct UpdateOffer: Equatable {
+    let version: String
+    let storeURL: URL
+}
+
 /// App-wide state: owns the Kotlin core and the list lifecycle.
 @MainActor
 @Observable
@@ -75,6 +81,8 @@ final class AppModel {
     var confirm: ConfirmDialog?
     /// Non-nil while the user-initiated sync popup is on screen (never for background/startup syncs).
     var syncPopup: SyncPopup?
+    /// Non-nil while the "Nuova versione disponibile" popup is on screen (iPhone / iPad / Mac; never on tvOS).
+    var updateOffer: UpdateOffer?
     @ObservationIgnored private var syncPopupSourceId: Int64 = -1
 
     #if os(iOS)
@@ -264,6 +272,9 @@ final class AppModel {
         Task { await downloadEngine.restorePending() }
         #endif
         startAccountRefresh()
+        #if os(iOS)
+        Task { await checkForUpdate() }
+        #endif
     }
 
     // MARK: Account refresh (expiry date)
@@ -392,6 +403,71 @@ final class AppModel {
     }
 
     /// "Chiudi" in the failed popup.
+    // MARK: - New version on the App Store
+
+    #if os(iOS)
+    /// "Nuova versione disponibile": asks Apple's public lookup (the App Store of the device's region) for the
+    /// latest published version of this app. If it's newer than the installed one, and the device can install it,
+    /// the popup offers a button straight to the app's App Store page. At most once a day per version.
+    /// tvOS: not checked, the lookup only returns the iPhone / iPad version, which is numbered differently.
+    private func checkForUpdate() async {
+        #if DEBUG
+        // `STEPLAYER_DEMO_UPDATE=<version>`: shows the popup (screenshots, tests).
+        if let demo = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_UPDATE"] {
+            try? await Task.sleep(for: .seconds(1.5))
+            updateOffer = UpdateOffer(version: demo, storeURL: URL(string: "https://apps.apple.com/it/app/steplayer/id6836811388")!)
+            return
+        }
+        #endif
+        guard let bundleId = Bundle.main.bundleIdentifier,
+              let installed = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+              var lookup = URLComponents(string: "https://itunes.apple.com/lookup") else { return }
+        lookup.queryItems = [
+            URLQueryItem(name: "bundleId", value: bundleId),
+            URLQueryItem(name: "country", value: Locale.current.region?.identifier.lowercased() ?? "it"),
+        ]
+        guard let url = lookup.url else { return }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let app = (json["results"] as? [[String: Any]])?.first,
+              let latest = app["version"] as? String,
+              Self.isVersion(latest, newerThan: installed) else { return }
+        // The new version needs a newer iOS than this device has: it couldn't install it, so don't ask.
+        // (Not on a Mac: there the system version is the macOS one.)
+        if !ProcessInfo.processInfo.isiOSAppOnMac, let minimum = app["minimumOsVersion"] as? String,
+           Self.isVersion(minimum, newerThan: UIDevice.current.systemVersion) { return }
+        let defaults = UserDefaults.standard
+        let now = Date().timeIntervalSince1970
+        if defaults.string(forKey: "updatePromptVersion") == latest, now - defaults.double(forKey: "updatePromptAt") < 24 * 3600 { return }
+        let page = (app["trackViewUrl"] as? String).flatMap(URL.init(string:))
+            ?? (app["trackId"] as? Int).flatMap { URL(string: "https://apps.apple.com/app/id\($0)") }
+        guard let page else { return }
+        defaults.set(latest, forKey: "updatePromptVersion")
+        defaults.set(now, forKey: "updatePromptAt")
+        updateOffer = UpdateOffer(version: latest, storeURL: page)
+    }
+
+    /// Numeric dotted comparison: "1.0.10" is newer than "1.0.9", "1.1" than "1.0.2".
+    static func isVersion(_ a: String, newerThan b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }
+        let y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let l = i < x.count ? x[i] : 0, r = i < y.count ? y[i] : 0
+            if l != r { return l > r }
+        }
+        return false
+    }
+
+    func openUpdatePage() {
+        guard let offer = updateOffer else { return }
+        updateOffer = nil
+        // The App Store page opens in the App Store app (iPhone, iPad and Mac).
+        UIApplication.shared.open(offer.storeURL)
+    }
+    #endif
+
     func dismissSyncPopup() {
         guard case .failed = syncPopup else { return }
         syncPopup = nil

@@ -120,6 +120,8 @@ dependencies {
     implementation(libs.media3.cast)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.play.services.cast)
+    // "Nuova versione disponibile" popup: asks Google Play whether a newer version is published.
+    implementation(libs.play.app.update)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

@@ -83,6 +83,14 @@ struct RootView: View {
                 SyncProgressOverlay(state: state)
             }
         }
+        #if os(iOS)
+        .overlay {
+            if model.updateOffer != nil {
+                UpdatePromptOverlay()
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: model.updateOffer)
+        #endif
         .animation(.easeInOut(duration: 0.2), value: model.confirm?.id)
         .animation(.easeInOut(duration: 0.2), value: model.syncPopup)
         .animation(.easeInOut(duration: 0.25), value: model.phase)
@@ -93,6 +101,51 @@ struct RootView: View {
         }
     }
 }
+
+#if os(iOS)
+/// "Nuova versione disponibile" popup: "Aggiorna" opens the app's App Store page, "Più tardi" closes it.
+private struct UpdatePromptOverlay: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {} // only the buttons close it
+            VStack(spacing: 0) {
+                Image(systemName: "arrow.down.app.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(Theme.onAccent)
+                    .frame(width: 64, height: 64)
+                    .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                Spacer().frame(height: 20)
+                Text("Nuova versione disponibile")
+                    .font(AppFont.headlineSmall).foregroundStyle(Theme.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer().frame(height: 10)
+                Text("È disponibile una nuova versione di StePlayer con miglioramenti e correzioni. Aggiorna ora per avere l'ultima versione.")
+                    .font(AppFont.bodyLarge).foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer().frame(height: 24)
+                HStack(spacing: 12) {
+                    SecondaryButton(text: "Più tardi", fullWidth: true) { model.updateOffer = nil }
+                    PrimaryButton(text: "Aggiorna", icon: "arrow.down.circle", fullWidth: true) { model.openUpdatePage() }
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: 400)
+            .background(Theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .shadow(color: .black.opacity(0.45), radius: 24, y: 8)
+            .padding(24)
+        }
+        .transition(.opacity)
+        .accessibilityAddTraits(.isModal)
+    }
+}
+#endif
 
 /// Startup spinner (opening the local database takes a moment). If the saved lists still can't be read after a
 /// while (local storage unavailable or full), it says so instead of spinning forever (App Review 2.1(a)).

@@ -307,4 +307,8 @@
     <string name="send_tv_no_lists">Aggiungi prima una lista su questo telefono.</string>
     <string name="send_tv_privacy">I dati passano solo nella tua rete di casa, direttamente dal telefono al televisore. Nessun server esterno.</string>
     <string name="disclaimer_gate">1. StePlayer è esclusivamente un lettore multimediale neutrale: non fornisce, non vende e non include alcun contenuto audiovisivo o abbonamento.\n\n2. Devi disporre dei diritti per riprodurre qualsiasi flusso o lista che inserisci nell\'app.\n\n3. Lo sviluppatore declina ogni responsabilità per l\'uso dell\'app con contenuti protetti dal diritto d\'autore senza autorizzazione.</string>
+    <string name="update_title">Nuova versione disponibile</string>
+    <string name="update_message">È disponibile una nuova versione di StePlayer con miglioramenti e correzioni. Aggiorna ora per avere l\'ultima versione.</string>
+    <string name="update_now">Aggiorna</string>
+    <string name="update_later">Più tardi</string>
 </resources>

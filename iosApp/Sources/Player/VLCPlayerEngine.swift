@@ -74,6 +74,7 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     /// paused: without this the paused player showed the spinner instead of the play button, with no way out.
     private var wantsToPlay = false
     var isPlaying: Bool { wantsToPlay && (player?.isPlaying ?? false) }
+    var isPaused: Bool { !wantsToPlay }
     /// VLCKit 3 keeps reporting `.buffering` while it is playing normally, so "buffering" means: opening, or
     /// buffering while the position hasn't moved for a moment (otherwise the spinner stays on over the video).
     var isBuffering: Bool {

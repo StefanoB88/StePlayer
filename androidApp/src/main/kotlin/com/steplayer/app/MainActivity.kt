@@ -110,6 +110,12 @@ class MainActivity : FragmentActivity() {
                         startDestination?.let { AppNavHost(it, pendingRoute, onRouteHandled = { pendingRoute = null }) }
                     }
                     com.steplayer.app.ui.sync.UserSyncDialogHost(app)
+                    // "Nuova versione disponibile" (Google Play installs), once the first screen is up.
+                    if (startDestination != null) {
+                        com.steplayer.app.ui.update.UpdatePromptHost(
+                            demoVersion = if (BuildConfig.DEBUG) intent?.getIntExtra(com.steplayer.app.ui.update.UpdateCheck.EXTRA_DEMO, 0)?.takeIf { it > 0 } else null,
+                        )
+                    }
                 }
             }
         }

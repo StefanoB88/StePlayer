@@ -83,6 +83,8 @@ private struct IOSPlayerContent: View {
     @State private var speed: Float = 1
     @State private var scrub: Double?
     @State private var demoPinned = false
+    /// Bumped by the ±10 s buttons: a light haptic per tap.
+    @State private var skipTaps = 0
 
     private var blocking: Bool { vm.failure != nil || vm.retryCountdown != nil || vm.busy != nil }
     private var avEngine: AVPlayerEngine? { vm.engine as? AVPlayerEngine }
@@ -344,18 +346,14 @@ private struct IOSPlayerContent: View {
     private var centre: some View {
         HStack(spacing: 28) {
             if canSeek {
-                RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 56, tint: .white) { vm.seek(by: -10); poke() }
+                RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 56, tint: .white) { skipTaps += 1; vm.seek(by: -10); poke() }
             }
-            if vm.spinnerVisible {
-                ProgressView().controlSize(.large).tint(Theme.primary).frame(width: 76, height: 76)
-            } else {
-                RoundIconButton(symbol: vm.isPlaying ? "pause.fill" : "play.fill", label: vm.isPlaying ? "Pausa" : "Riproduci",
-                                size: 76, background: .white.opacity(0.16), tint: .white) { vm.togglePlay(); poke() }
-            }
+            PlayPauseButton(isPlaying: vm.isPlaying, buffering: vm.spinnerVisible) { vm.togglePlay(); poke() }
             if canSeek {
-                RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 56, tint: .white) { vm.seek(by: 10); poke() }
+                RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 56, tint: .white) { skipTaps += 1; vm.seek(by: 10); poke() }
             }
         }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: skipTaps)
     }
 
     private var canSeek: Bool { !vm.isLive && vm.duration > 0 }
@@ -462,6 +460,67 @@ private struct IOSPlayerContent: View {
     }
 }
 
+/// Centre play/pause. Always on screen and tappable: loading is a ring spinning around it (it used to be swapped
+/// for a spinner, so the button vanished and came back at every start and seek). The icon morphs between play and
+/// pause only when the intent changes (`PlayerViewModel.isPlaying`), and every tap gives a haptic.
+private struct PlayPauseButton: View {
+    let isPlaying: Bool
+    let buffering: Bool
+    let action: () -> Void
+    @State private var taps = 0
+
+    var body: some View {
+        Button {
+            taps += 1
+            action()
+        } label: {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .offset(x: isPlaying ? 0 : 2) // the play triangle's optical centre
+                .frame(width: 76, height: 76)
+                .background(.white.opacity(0.16), in: Circle())
+                .overlay {
+                    if buffering { BufferingRing().transition(.opacity) }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(PlayPressStyle())
+        .animation(.easeInOut(duration: 0.2), value: isPlaying)
+        .animation(.easeInOut(duration: 0.25), value: buffering)
+        .sensoryFeedback(.impact(weight: .medium, intensity: 0.8), trigger: taps)
+        .accessibilityLabel(isPlaying ? "Pausa" : "Riproduci")
+        .accessibilityValue(buffering ? "Caricamento" : "")
+    }
+}
+
+/// Pressed: a quick, well-damped shrink (no overshoot) so the tap is felt immediately.
+private struct PlayPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .brightness(configuration.isPressed ? 0.1 : 0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.9), value: configuration.isPressed)
+    }
+}
+
+/// Indeterminate ring around the play/pause button while the stream loads.
+private struct BufferingRing: View {
+    var body: some View {
+        TimelineView(.animation) { context in
+            let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
+            Circle()
+                .trim(from: 0, to: 0.28)
+                .stroke(Theme.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(turn * 360))
+        }
+        .padding(-5) // just outside the 76 pt circle
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Android's Material 3 seek bar, 1:1: thick track (accent / white 25%), vertical white thumb with a gap on both
 /// sides, stop dot at the end. The whole bar responds like on Android: touch anywhere and drag, or tap to jump.
 /// (The system Slider only moved when the drag started exactly on its small thumb, and a tap on the bar fell
@@ -474,6 +533,9 @@ private struct SeekBar: View {
     let onCommit: (Double) -> Void
 
     @State private var dragging = false
+    /// Haptics: a tick when the finger grabs the bar, a light tap when it lets go.
+    @State private var grabs = 0
+    @State private var releases = 0
     private let trackHeight: CGFloat = 16
     private let thumbWidth: CGFloat = 4
     private let thumbHeight: CGFloat = 44
@@ -510,12 +572,13 @@ private struct SeekBar: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in
                         guard enabled, total > 0 else { return }
-                        dragging = true
+                        if !dragging { dragging = true; grabs += 1 }
                         onScrub(position(at: g.location.x, width: width))
                     }
                     .onEnded { g in
                         guard enabled, total > 0 else { dragging = false; return }
                         dragging = false
+                        releases += 1
                         onCommit(position(at: g.location.x, width: width))
                     }
             )
@@ -523,6 +586,8 @@ private struct SeekBar: View {
         .frame(height: thumbHeight)
         .opacity(enabled ? 1 : 0.38)
         .animation(.easeOut(duration: 0.12), value: dragging)
+        .sensoryFeedback(.selection, trigger: grabs)
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.7), trigger: releases)
         .accessibilityElement()
         .accessibilityLabel("Posizione")
         .accessibilityValue(Fmt.clock(value))

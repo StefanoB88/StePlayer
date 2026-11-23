@@ -310,7 +310,8 @@ fun PrimaryButton(
     val shape = RoundedCornerShape(50)
     Row(
         modifier
-            .focusHighlight(shape, 1.04f)
+            // Filled with the accent gradient: an accent ring was invisible on it (TV couldn't tell it was focused). White ring.
+            .focusHighlight(shape, 1.04f, brush = SolidColor(Palette.TextPrimary))
             .clip(shape)
             .background(if (enabled) Palette.AccentGradient else androidx.compose.ui.graphics.SolidColor(Palette.Outline))
             .clickable(enabled = enabled, onClick = onClick)
