@@ -3,6 +3,7 @@
 // Secrets (API Xtream password, the M3U list URL which may embed tokens) live in the separate
 // "secrets" store and never appear in Source objects, logs or error messages.
 import type { Source, SourceInput } from '../api.ts';
+import { t } from '../util/i18n.ts';
 import { XtreamClient } from '../xtream/client.ts';
 import type { XtreamCredentials } from '../xtream/urls.ts';
 import { XtreamUrls } from '../xtream/urls.ts';
@@ -121,7 +122,7 @@ export class SourceRepository {
       };
       await new XtreamClient(this.ctx.http, creds).login();
     } else if (normalized.listUrl.trim().indexOf('://') < 0) {
-      throw new Error('URL della lista non valido');
+      throw new Error(t('URL della lista non valido'));
     }
     const existing = await this.records();
     const position = existing.reduce((max, s) => Math.max(max, s.position), -1) + 1;
@@ -136,7 +137,7 @@ export class SourceRepository {
         userAgent: blankToNull(normalized.userAgent),
       }
       : {
-        ...base, name: normalized.name.trim() === '' ? 'Lista' : normalized.name, type: 'M3U',
+        ...base, name: normalized.name.trim() === '' ? t('Lista') : normalized.name, type: 'M3U', // default name, in the app's language
         // The full URL may contain tokens: it stays with the secrets.
         url: '', username: null, epgUrl: blankToNull(normalized.epgUrl), userAgent: blankToNull(normalized.userAgent),
       };

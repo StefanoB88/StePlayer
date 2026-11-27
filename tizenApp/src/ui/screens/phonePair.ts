@@ -1,5 +1,6 @@
 // "Usa il telefono" panel of "Aggiungi lista" (TV). The phone (StePlayer app → "Invia una lista alla TV") serves
 // its lists on the local network; the TV finds it and asks for them with the 4-digit code shown on the phone.
+import { t } from '../../core/util/i18n.ts';
 import type { SourceInput } from '../../core/api.ts';
 import { claimLists, parseAddress, probePhone, scanForPhones, subnetOf, xhrHttp, type Phone } from '../../core/pairing/phoneLink.ts';
 import { app } from '../app.ts';
@@ -40,11 +41,11 @@ export function phonePanel(onAdded: (firstId: number) => void, onFocusChange: ()
   const keypad = h('div', { class: 'keypad' });
   const extra = h('div', { class: 'col', style: 'align-items:center;margin-top:24px' });
   const el = h('div', { class: 'col', style: 'align-items:center' },
-    h('div', { class: 't-headline-s', style: 'margin-bottom:24px;text-align:center' }, 'Configura con il telefono'),
+    h('div', { class: 't-headline-s', style: 'margin-bottom:24px;text-align:center' }, t('Configura con il telefono')),
     h('div', { class: 'col t-body-l', style: 'max-width:1100px' },
-      h('div', {}, '1. Sul telefono apri StePlayer → Impostazioni → Invia una lista alla TV'),
-      h('div', { style: 'margin-top:8px' }, '2. Tieni telefono e televisore sulla stessa rete Wi-Fi'),
-      h('div', { style: 'margin-top:8px' }, '3. Inserisci qui il codice che vedi sul telefono')),
+      h('div', {}, t('1. Sul telefono apri StePlayer → Impostazioni → Invia una lista alla TV')),
+      h('div', { style: 'margin-top:8px' }, t('2. Tieni telefono e televisore sulla stessa rete Wi-Fi')),
+      h('div', { style: 'margin-top:8px' }, t('3. Inserisci qui il codice che vedi sul telefono'))),
     boxes, status, keypad, extra);
 
   const keypadZone = new ElementsZone(keypad);
@@ -80,20 +81,20 @@ export function phonePanel(onAdded: (firstId: number) => void, onFocusChange: ()
   function renderExtra() {
     clear(extra);
     if (!showAddress) {
-      const b = h('div', { class: 'textbtn s104', 'data-focus': true }, "Il telefono non viene trovato? Inserisci l'indirizzo");
+      const b = h('div', { class: 'textbtn s104', 'data-focus': true }, t("Il telefono non viene trovato? Inserisci l'indirizzo"));
       b.addEventListener('click', () => { showAddress = true; renderExtra(); onFocusChange(); });
       extra.appendChild(b);
       return;
     }
-    const f = textField({ label: "Indirizzo mostrato sul telefono (es. 192.168.1.23:47620)", type: 'url' });
+    const f = textField({ label: t('Indirizzo mostrato sul telefono (es. 192.168.1.23:47620)'), type: 'url' });
     f.el.style.width = '900px';
     f.input.addEventListener('change', async () => {
       const a = parseAddress(f.value);
-      if (!a) { setStatus('Indirizzo non valido', 'error'); return; }
-      setStatus('Collegamento al telefono…', 'busy');
+      if (!a) { setStatus(t('Indirizzo non valido'), 'error'); return; }
+      setStatus(t('Collegamento al telefono…'), 'busy');
       manual = await probePhone(http, a.host, a.port);
-      if (manual) { prefs.set('lastPhone', manual.host); setStatus(`Telefono trovato: ${manual.device}`, 'ok'); }
-      else setStatus('Nessuna risposta: controlla che sul telefono sia aperta «Invia una lista alla TV»', 'error');
+      if (manual) { prefs.set('lastPhone', manual.host); setStatus(t('Telefono trovato: {device}', { device: manual.device }), 'ok'); }
+      else setStatus(t('Nessuna risposta: controlla che sul telefono sia aperta «Invia una lista alla TV»'), 'error');
     });
     extra.appendChild(f.el);
   }
@@ -106,21 +107,21 @@ export function phonePanel(onAdded: (firstId: number) => void, onFocusChange: ()
     if (!subnet) {
       if (last) {
         const p = await probePhone(http, last);
-        if (p) { phones = [p]; setStatus(`Telefono trovato: ${p.device}`, 'ok'); return; }
+        if (p) { phones = [p]; setStatus(t('Telefono trovato: {device}', { device: p.device }), 'ok'); return; }
       }
-      setStatus("Inserisci l'indirizzo mostrato sul telefono", 'info');
+      setStatus(t("Inserisci l'indirizzo mostrato sul telefono"), 'info');
       return;
     }
-    if (!phones.length) setStatus('Cerco il telefono sulla rete…', 'busy');
+    if (!phones.length) setStatus(t('Cerco il telefono sulla rete…'), 'busy');
     const found = await scanForPhones(http, subnet, {
       prefer: last ? [last] : [],
       isCancelled: () => !alive,
-      onFound: (p) => { if (!busy) setStatus(`Telefono trovato: ${p.device}`, 'ok'); },
+      onFound: (p) => { if (!busy) setStatus(t('Telefono trovato: {device}', { device: p.device }), 'ok'); },
     });
     if (!alive) return;
     phones = found;
     if (found.length) { prefs.set('lastPhone', found[0].host); return; }
-    if (!busy && !manual) setStatus('Nessun telefono trovato: apri «Invia una lista alla TV» sul telefono', 'info');
+    if (!busy && !manual) setStatus(t('Nessun telefono trovato: apri «Invia una lista alla TV» sul telefono'), 'info');
     rescanTimer = window.setTimeout(scan, 5000);
   }
 
@@ -135,11 +136,11 @@ export function phonePanel(onAdded: (firstId: number) => void, onFocusChange: ()
     if (busy || digits.length < 4) return;
     const candidates = manual ? [manual, ...phones] : phones;
     if (!candidates.length) {
-      setStatus('Telefono non ancora trovato: apri «Invia una lista alla TV» sul telefono e riprova', 'error');
+      setStatus(t('Telefono non ancora trovato: apri «Invia una lista alla TV» sul telefono e riprova'), 'error');
       return;
     }
     busy = true;
-    setStatus('Ricevo la lista dal telefono…', 'busy');
+    setStatus(t('Ricevo la lista dal telefono…'), 'busy');
     let lists: SourceInput[] | null = null;
     let wrong = false;
     for (const p of candidates) {
@@ -152,10 +153,10 @@ export function phonePanel(onAdded: (firstId: number) => void, onFocusChange: ()
       busy = false;
       digits = '';
       renderBoxes();
-      setStatus(wrong ? 'Codice errato: controlla il codice sul telefono' : 'Il telefono non ha risposto: genera un nuovo codice sul telefono', 'error');
+      setStatus(wrong ? t('Codice errato: controlla il codice sul telefono') : t('Il telefono non ha risposto: genera un nuovo codice sul telefono'), 'error');
       return;
     }
-    setStatus('Connessione in corso…', 'busy');
+    setStatus(t('Connessione in corso…'), 'busy');
     const ids: number[] = [];
     let lastError: unknown = null;
     for (const input of lists) {
@@ -170,7 +171,7 @@ export function phonePanel(onAdded: (firstId: number) => void, onFocusChange: ()
       return;
     }
     try { await app().core.sources.setActive(ids[0]); } catch { /* first added is already active */ }
-    setStatus(ids.length > 1 ? `${ids.length} liste ricevute` : 'Lista ricevuta', 'ok');
+    setStatus(ids.length > 1 ? t('{n} liste ricevute', { n: ids.length }) : t('Lista ricevuta'), 'ok');
     onAdded(ids[0]);
   }
 

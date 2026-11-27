@@ -1,11 +1,12 @@
 // Search bar of the Live / Film / Serie tabs: the core smart search (typo-tolerant) limited to that section.
 // Typing is debounced; from 2 characters the tab shows the results instead of its list, clearing restores it.
+import { t } from '../../core/util/i18n.ts';
 import { app } from '../app.ts';
 import { textField } from '../input.ts';
 
 /** Same wording as the global search. */
 export function noResultsText(q: string): string {
-  return `Nessun risultato per «${q}». Prova con un'altra parola o controlla l'ortografia.`;
+  return t("Nessun risultato per «{q}». Prova con un'altra parola o controlla l'ortografia.", { q });
 }
 
 export interface SectionSearch {

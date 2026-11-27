@@ -1,5 +1,6 @@
 // Main shell: navigation rail (Android NavRail on TV: Cerca, Home, Live, Film, Serie … Impostazioni) + tabs.
 // Tabs are created once and kept (state preserved across switches, like rememberSaveableStateHolder).
+import { t } from '../core/util/i18n.ts';
 import { app, type Screen } from './app.ts';
 import { h, icon } from './dom.ts';
 import { ElementsZone, FocusScope, type Zone } from './focus.ts';
@@ -26,10 +27,10 @@ export interface Tab {
 export type TabId = 'home' | 'live' | 'movies' | 'series';
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
-  { id: 'home', label: 'Home', icon: 'home' },
-  { id: 'live', label: 'Live', icon: 'live_tv' },
-  { id: 'movies', label: 'Film', icon: 'movie' },
-  { id: 'series', label: 'Serie', icon: 'video_library' },
+  { id: 'home', label: t('Home'), icon: 'home' },
+  { id: 'live', label: t('Live'), icon: 'live_tv' },
+  { id: 'movies', label: t('Film'), icon: 'movie' },
+  { id: 'series', label: t('Serie'), icon: 'video_library' },
 ];
 
 export class Shell implements Screen {
@@ -46,14 +47,14 @@ export class Shell implements Screen {
 
   constructor() {
     this.rail = h('div', { class: 'rail' }, brandMark(88, '', 'logo'));
-    this.rail.appendChild(this.railItem('search', 'Cerca', () => actions.openSearch()));
-    for (const t of TABS) {
-      const item = this.railItem(t.icon, t.label, () => this.select(t.id, true));
-      this.items.set(t.id, item);
+    this.rail.appendChild(this.railItem('search', t('Cerca'), () => actions.openSearch()));
+    for (const tab of TABS) {
+      const item = this.railItem(tab.icon, tab.label, () => this.select(tab.id, true));
+      this.items.set(tab.id, item);
       this.rail.appendChild(item);
     }
     this.rail.appendChild(h('div', { class: 'rail-spacer' }));
-    this.rail.appendChild(this.railItem('settings', 'Impostazioni', () => actions.openSettings()));
+    this.rail.appendChild(this.railItem('settings', t('Impostazioni'), () => actions.openSettings()));
     this.content = h('div', { class: 'shell-content' });
     this.el = h('div', { class: 'screen shell' }, this.rail, this.content);
     this.railZone = new ElementsZone(this.rail, { only: 'y', remember: true });

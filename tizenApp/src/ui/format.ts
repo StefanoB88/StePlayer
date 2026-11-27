@@ -1,6 +1,17 @@
-// Same output as the Android app's util/Format.kt.
-const DAYS = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
-const MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+// Same output as the Android app's util/Format.kt in Italian. In English: English day and month names (same
+// day-month order and 24-hour clock, the app is used in many countries) and a decimal point.
+import { language } from '../core/util/i18n.ts';
+
+const NAMES = {
+  it: {
+    days: ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'],
+    months: ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'],
+  },
+  en: {
+    days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    months: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+  },
+};
 const two = (n: number) => (n < 10 ? `0${n}` : String(n));
 
 export const Format = {
@@ -9,15 +20,16 @@ export const Format = {
     const d = new Date(epochMs);
     return `${two(d.getHours())}:${two(d.getMinutes())}`;
   },
-  /** "sab 14 nov, 21:30" */
+  /** "sab 14 nov, 21:30" (English: "Sat 14 Nov, 21:30") */
   dayTime(epochMs: number): string {
     const d = new Date(epochMs);
-    return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}, ${Format.clock(epochMs)}`;
+    const n = NAMES[language()];
+    return `${n.days[d.getDay()]} ${d.getDate()} ${n.months[d.getMonth()]}, ${Format.clock(epochMs)}`;
   },
-  /** "14 nov 2026" */
+  /** "14 nov 2026" (English: "14 Nov 2026") */
   date(epochMs: number): string {
     const d = new Date(epochMs);
-    return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+    return `${d.getDate()} ${NAMES[language()].months[d.getMonth()]} ${d.getFullYear()}`;
   },
   /** 01:23:45 or 23:45 */
   duration(ms: number): string {
@@ -33,9 +45,10 @@ export const Format = {
     if (seconds < 60) return '< 1 min';
     return `${Math.floor(seconds / 60)} min`;
   },
-  /** Xtream uses a 0–10 scale; some servers send 0–5. "7,5" */
+  /** Xtream uses a 0–10 scale; some servers send 0–5. "7,5" (English: "7.5") */
   rating(r: number | null | undefined): string | null {
     if (r == null || !(r > 0)) return null;
-    return (r <= 5 ? r * 2 : r).toFixed(1).replace('.', ',');
+    const s = (r <= 5 ? r * 2 : r).toFixed(1);
+    return language() === 'it' ? s.replace('.', ',') : s;
   },
 };

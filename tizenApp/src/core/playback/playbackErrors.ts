@@ -3,6 +3,7 @@ import type {
   BufferAdvisor as BufferAdvisorApi, BufferMode, BufferProfile, PlaybackError, RetryPolicy as RetryPolicyApi,
   StallWatchdog as StallWatchdogApi,
 } from '../api.ts';
+import { t } from '../util/i18n.ts';
 
 /** Maps raw player/HTTP failures to PlaybackError. */
 export const PlaybackErrors = {
@@ -11,68 +12,77 @@ export const PlaybackErrors = {
     if (code === 403 || code === 406 || code === 429 || code === 458 || code === 509) return PlaybackErrors.maxConnections(maxConnections);
     if (code === 401) {
       return {
-        kind: 'UNAUTHORIZED', title: 'Accesso negato',
-        message: 'Il server non accetta più le credenziali. Controlla username e password nelle impostazioni.', retryable: false,
+        kind: 'UNAUTHORIZED', title: t('Accesso negato'),
+        message: t('Il server non accetta più le credenziali. Controlla username e password nelle impostazioni.'), retryable: false,
       };
     }
     if (code === 404 || code === 410) {
       return {
-        kind: 'NOT_FOUND', title: 'Contenuto non disponibile',
-        message: 'Il provider non trova questo contenuto. Prova ad aggiornare la lista.', retryable: false,
+        kind: 'NOT_FOUND', title: t('Contenuto non disponibile'),
+        message: t('Il provider non trova questo contenuto. Prova ad aggiornare la lista.'), retryable: false,
       };
     }
     if (code >= 500 && code <= 599) {
       return {
-        kind: 'SERVER', title: 'Problema del provider',
-        message: `Il server del provider non risponde correttamente (${code}).`, retryable: true,
+        kind: 'SERVER', title: t('Problema del provider'),
+        message: t('Il server del provider non risponde correttamente ({code}).', { code }), retryable: true,
       };
     }
     return PlaybackErrors.unknown(`HTTP ${code}`);
   },
 
   maxConnections(max: number | null): PlaybackError {
-    let message = 'Il provider ha rifiutato la connessione: ';
-    message += max != null
-      ? `il tuo abbonamento consente ${max} ${max === 1 ? 'connessione' : 'connessioni'} `
-      : 'hai raggiunto il limite di connessioni ';
-    message += 'e risulta già in uso (su questo o un altro dispositivo). ';
-    message += 'Il server può impiegare qualche secondo a liberarla: riprovo automaticamente.';
-    return { kind: 'MAX_CONNECTIONS', title: 'Troppe connessioni', message, retryable: true };
+    // Whole sentences as keys: the three variants don't split at the same points in every language.
+    let message: string;
+    if (max == null) {
+      message = t('Il provider ha rifiutato la connessione: hai raggiunto il limite di connessioni e risulta già in uso (su questo o un altro dispositivo). Il server può impiegare qualche secondo a liberarla: riprovo automaticamente.');
+    } else if (max === 1) {
+      message = t('Il provider ha rifiutato la connessione: il tuo abbonamento consente {n} connessione e risulta già in uso (su questo o un altro dispositivo). Il server può impiegare qualche secondo a liberarla: riprovo automaticamente.', { n: max });
+    } else {
+      message = t('Il provider ha rifiutato la connessione: il tuo abbonamento consente {n} connessioni e risulta già in uso (su questo o un altro dispositivo). Il server può impiegare qualche secondo a liberarla: riprovo automaticamente.', { n: max });
+    }
+    return { kind: 'MAX_CONNECTIONS', title: t('Troppe connessioni'), message, retryable: true };
   },
 
   network(): PlaybackError {
     return {
-      kind: 'NETWORK', title: 'Connessione assente',
-      message: 'Controlla la connessione a Internet. Riprovo appena torna disponibile.', retryable: true,
+      kind: 'NETWORK', title: t('Connessione assente'),
+      message: t('Controlla la connessione a Internet. Riprovo appena torna disponibile.'), retryable: true,
     };
   },
 
   timeout(): PlaybackError {
-    return { kind: 'TIMEOUT', title: 'Il server non risponde', message: 'Il provider è lento a rispondere. Riprovo automaticamente.', retryable: true };
+    return { kind: 'TIMEOUT', title: t('Il server non risponde'), message: t('Il provider è lento a rispondere. Riprovo automaticamente.'), retryable: true };
   },
 
   stalled(): PlaybackError {
-    return { kind: 'STALLED', title: 'Riproduzione bloccata', message: 'Lo stream si è fermato. Riconnessione in corso…', retryable: true };
+    return { kind: 'STALLED', title: t('Riproduzione bloccata'), message: t('Lo stream si è fermato. Riconnessione in corso…'), retryable: true };
   },
 
   unsupported(container: string | null): PlaybackError {
     return {
-      kind: 'UNSUPPORTED_FORMAT', title: 'Formato non supportato',
-      message: `Questo dispositivo non riesce a riprodurre il formato${container != null ? ` .${container}` : ''}.`, retryable: false,
+      kind: 'UNSUPPORTED_FORMAT', title: t('Formato non supportato'),
+      message: container != null
+        ? t('Questo dispositivo non riesce a riprodurre il formato .{ext}.', { ext: container })
+        : t('Questo dispositivo non riesce a riprodurre il formato.'),
+      retryable: false,
     };
   },
 
   expired(): PlaybackError {
     return {
-      kind: 'ACCOUNT_EXPIRED', title: 'Abbonamento scaduto',
-      message: 'Il tuo abbonamento risulta scaduto o disattivato dal provider.', retryable: false,
+      kind: 'ACCOUNT_EXPIRED', title: t('Abbonamento scaduto'),
+      message: t('Il tuo abbonamento risulta scaduto o disattivato dal provider.'), retryable: false,
     };
   },
 
   unknown(detail: string | null = null): PlaybackError {
     return {
-      kind: 'UNKNOWN', title: 'Impossibile riprodurre',
-      message: `Si è verificato un errore${detail != null ? ` (${detail})` : ''}. Riprova tra poco.`, retryable: true,
+      kind: 'UNKNOWN', title: t('Impossibile riprodurre'),
+      message: detail != null
+        ? t('Si è verificato un errore ({detail}). Riprova tra poco.', { detail })
+        : t('Si è verificato un errore. Riprova tra poco.'),
+      retryable: true,
     };
   },
 };
@@ -164,7 +174,9 @@ export class BufferAdvisor implements BufferAdvisorApi {
   }
 
   profile(): BufferProfile {
-    return this.mode === 'LARGE' || (this.mode === 'AUTO' && this.escalated) ? { ...BUFFER_LARGE } : { ...BUFFER_NORMAL };
+    // The name is shown in the player's statistics: translated here, when the profile is handed out.
+    return this.mode === 'LARGE' || (this.mode === 'AUTO' && this.escalated)
+      ? { ...BUFFER_LARGE, name: t('Grande') } : { ...BUFFER_NORMAL, name: t('Normale') };
   }
 
   /** Report every stall / rebuffer > 1 s. Returns true if the profile just changed (restart the stream to apply). */

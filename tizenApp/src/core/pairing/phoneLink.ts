@@ -2,6 +2,7 @@
 // "Invia una lista alla TV", Kotlin SendToTvServer). The TV scans its /24 network for that endpoint and asks for
 // the lists with the 4-digit code shown on the phone. Everything stays on the local network.
 import type { SourceInput } from '../api.ts';
+import { t } from '../util/i18n.ts';
 
 export const PHONE_PORTS = [47620, 47621, 47622];
 const HELLO = '/steplayer/v1/hello';
@@ -56,7 +57,7 @@ async function hello(http: LinkHttp, host: string, port: number, timeoutMs: numb
   if (r.status !== 200) return null;
   try {
     const j = JSON.parse(r.text) as { app?: string; device?: string };
-    return j.app === 'StePlayer' ? { host, port, device: String(j.device || 'Telefono') } : null;
+    return j.app === 'StePlayer' ? { host, port, device: String(j.device || t('Telefono')) } : null;
   } catch { return null; }
 }
 

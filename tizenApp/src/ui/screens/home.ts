@@ -1,5 +1,6 @@
 // Home (Android ui/home/Home.kt): hero carousel, top bar (list switcher + "Aggiorna"), expiry banner,
 // rows "Continua a guardare", "Canali recenti", "Film aggiunti di recente", "Serie aggiornate di recente".
+import { t } from '../../core/util/i18n.ts';
 import type { ExpiryNotice, Movie, Series, WatchProgress } from '../../core/api.ts';
 import { RECENT_CATEGORY } from '../../core/api.ts';
 import { app } from '../app.ts';
@@ -14,7 +15,7 @@ import { syncDialog } from './syncDialog.ts';
 
 interface HeroItem { sourceId: number; id: string; title: string; image: string | null; subtitle: string; isSeries: boolean }
 
-export function homeTab(switchTab: (t: TabId) => void): Tab {
+export function homeTab(switchTab: (tab: TabId) => void): Tab {
   const core = app().core;
   const scroller = h('div', { style: 'position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden' });
   const content = makeTrack(scroller);
@@ -54,7 +55,7 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
       h('div', { class: 't-title-l', style: 'margin-left:8px' }, 'StePlayer'), h('div', { class: 'grow' }));
     if (session.sources.length > 1 && session.source) {
       bar.appendChild(secondaryButton(session.source.name, () => {
-        optionsDialog('Cambia lista', session.sources.map((s) => ({ label: s.name, checked: s.id === session.sourceId })), async (i) => {
+        optionsDialog(t('Cambia lista'), session.sources.map((s) => ({ label: s.name, checked: s.id === session.sourceId })), async (i) => {
           const s = session.sources[i];
           await core.sources.setActive(s.id);
           await session.reload();
@@ -65,7 +66,7 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
     if (session.source) {
       refreshIcon = icon('refresh', 40);
       if (refreshing) refreshIcon.classList.add('spin');
-      const btn = h('div', { class: 'btn secondary s106', 'data-focus': true, style: 'padding:20px 28px;background:rgba(28,33,48,0.85)' }, refreshIcon, 'Aggiorna');
+      const btn = h('div', { class: 'btn secondary s106', 'data-focus': true, style: 'padding:20px 28px;background:rgba(28,33,48,0.85)' }, refreshIcon, t('Aggiorna'));
       btn.addEventListener('click', () => refresh());
       bar.appendChild(btn);
     }
@@ -81,7 +82,7 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
     refreshIcon?.classList.add('spin');
     try {
       // Blocking popup with step and progress; on failure it shows the reason with "Riprova" / "Chiudi".
-      await syncDialog(id, 'Lista aggiornata');
+      await syncDialog(id, t('Lista aggiornata'));
     } finally {
       refreshing = false;
       refreshIcon?.classList.remove('spin');
@@ -117,13 +118,13 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
       const hadFocus = buttons.querySelector('.focused') !== null;
       clear(buttons);
       if (it.isSeries) {
-        buttons.appendChild(primaryButton('Episodi', () => actions.openSeries(it.sourceId, it.id), 'video_library'));
+        buttons.appendChild(primaryButton(t('Episodi'), () => actions.openSeries(it.sourceId, it.id), 'video_library'));
       } else {
-        buttons.appendChild(primaryButton('Guarda ora', async () => {
+        buttons.appendChild(primaryButton(t('Guarda ora'), async () => {
           const m = await core.catalog.movie(it.sourceId, it.id);
           if (m) actions.playMovie(m, 0);
         }, 'play_arrow'));
-        buttons.appendChild(secondaryButton('Dettagli', () => actions.openMovie(it.sourceId, it.id), 'info'));
+        buttons.appendChild(secondaryButton(t('Dettagli'), () => actions.openMovie(it.sourceId, it.id), 'info'));
       }
       if (hadFocus) zone.enter(null, null);
       clear(dots);
@@ -141,7 +142,7 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
   function banner(n: ExpiryNotice): { el: HTMLElement; zone: ElementsZone } {
     const color = n.expired ? 'var(--live)' : 'var(--warning)';
     const bg = n.expired ? 'rgba(255,59,92,0.14)' : 'rgba(255,176,32,0.14)';
-    const close = iconButton('close', 'Chiudi', () => { dismissed.push(`${n.sourceId}:${n.daysLeft}:${n.expired}`); load(); }, { tint: 'var(--text2)' });
+    const close = iconButton('close', t('Chiudi'), () => { dismissed.push(`${n.sourceId}:${n.daysLeft}:${n.expired}`); load(); }, { tint: 'var(--text2)' });
     const row = h('div', { class: 'row', style: `margin:16px 56px 16px 32px;border-radius:28px;background:${bg};padding:12px 8px 12px 28px` },
       h('span', { style: `color:${color};margin-right:24px` }, icon('info', 40)),
       h('div', { class: 'grow' }, h('div', { class: 't-label-l', style: `color:${color}` }, n.sourceName), h('div', { class: 't-body-m' }, n.message)),
@@ -196,25 +197,25 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
       const b = banner(notice); content.appendChild(b.el); nz.push(b.zone);
     }
     if (cw.length) {
-      const s = section('Continua a guardare', cw.map((p) => wideCard({
+      const s = section(t('Continua a guardare'), cw.map((p) => wideCard({
         title: p.title, image: p.image, subtitle: p.subtitle, progress: p.durationMs > 0 ? p.positionMs / p.durationMs : 0,
         width: 600, onClick: () => actions.playProgress(p),
       })));
       content.appendChild(s.el); nz.push(s.zone);
     }
     if (ch.length) {
-      const s = section('Canali recenti', ch.map((p) => wideCard({ title: p.title, image: p.image, live: true, fit: true, width: 440, onClick: () => actions.playProgress(p) })));
+      const s = section(t('Canali recenti'), ch.map((p) => wideCard({ title: p.title, image: p.image, live: true, fit: true, width: 440, onClick: () => actions.playProgress(p) })));
       content.appendChild(s.el); nz.push(s.zone);
     }
     if (mv.length) {
-      const s = section('Film aggiunti di recente', mv.map((m) => posterCard({
+      const s = section(t('Film aggiunti di recente'), mv.map((m) => posterCard({
         title: m.name, image: m.poster, subtitle: m.year ? String(m.year) : null, rating: Format.rating(m.rating), width: 300,
         onClick: () => actions.openMovie(m.sourceId, m.id),
       })), () => switchTab('movies'));
       content.appendChild(s.el); nz.push(s.zone);
     }
     if (se.length) {
-      const s = section('Serie aggiornate di recente', se.map((x) => posterCard({
+      const s = section(t('Serie aggiornate di recente'), se.map((x) => posterCard({
         title: x.name, image: x.cover, subtitle: x.year ? String(x.year) : null, rating: Format.rating(x.rating), width: 300,
         onClick: () => actions.openSeries(x.sourceId, x.id),
       })), () => switchTab('series'));
@@ -246,8 +247,8 @@ export function homeTab(switchTab: (t: TabId) => void): Tab {
     window.clearInterval(heroTimer);
     clear(content); resetScroll(scroller);
     const tb = topBar(false);
-    const action = primaryButton('Impostazioni', () => actions.openSettings());
-    const empty = emptyState('video_library', 'La libreria è vuota. Sincronizza la lista dalle impostazioni.', action);
+    const action = primaryButton(t('Impostazioni'), () => actions.openSettings());
+    const empty = emptyState('video_library', t('La libreria è vuota. Sincronizza la lista dalle impostazioni.'), action);
     empty.style.top = '152px';
     content.append(tb.el, empty);
     zones = [tb.zone, new ElementsZone(empty)];

@@ -2,6 +2,7 @@
 // Rows are virtualised; inside a row only the programmes near the visible time range are built.
 // D-pad: left/right = previous/next programme (left past the first = channel cell), up/down = same time on
 // the adjacent channel. Titles of programmes that started before the visible area stick to its left edge.
+import { t } from '../../core/util/i18n.ts';
 import type { Channel, EpgProgram } from '../../core/api.ts';
 import { app, type Screen } from '../app.ts';
 import { h, icon, clear } from '../dom.ts';
@@ -22,7 +23,7 @@ export function guideScreen(sourceId: number, categoryId: string): Screen {
   const from = Math.floor((now - 6 * 3_600_000) / HALF_HOUR) * HALF_HOUR;
   const to = from + 30 * 3_600_000;
   const totalW = ((to - from) / 60_000) * PER_MIN;
-  const xOf = (t: number) => ((t - from) / 60_000) * PER_MIN;
+  const xOf = (ms: number) => ((ms - from) / 60_000) * PER_MIN;
   let scrollX = Math.max(0, xOf(now - HALF_HOUR));
   let channels: Channel[] = [];
   let programs: Record<string, EpgProgram[]> = {};
@@ -32,7 +33,7 @@ export function guideScreen(sourceId: number, categoryId: string): Screen {
 
   const back = h('div', { class: 'iconbtn s110', 'data-focus': true }, icon('arrow_back', 48));
   back.addEventListener('click', () => app().pop());
-  const top = h('div', { class: 'topbar' }, back, h('div', { class: 'title t-title-l' }, 'Guida TV'));
+  const top = h('div', { class: 'topbar' }, back, h('div', { class: 'title t-title-l' }, t('Guida TV')));
   const topZone = new ElementsZone(top);
   const rulerTrack = h('div', { style: `position:absolute;left:0;top:0;height:72px;width:${totalW}px` });
   const ruler = h('div', { style: `position:absolute;left:${CH_COL}px;right:0;top:152px;height:72px;overflow:hidden` }, rulerTrack);
@@ -40,8 +41,8 @@ export function guideScreen(sourceId: number, categoryId: string): Screen {
   const el = h('div', { class: 'screen' }, top, ruler, host);
   host.appendChild(loadingBox());
 
-  for (let t = from; t < to; t += HALF_HOUR) {
-    rulerTrack.appendChild(h('div', { class: 't-label-m c2', style: `position:absolute;left:${xOf(t) + 12}px;top:20px` }, Format.clock(t)));
+  for (let ms = from; ms < to; ms += HALF_HOUR) {
+    rulerTrack.appendChild(h('div', { class: 't-label-m c2', style: `position:absolute;left:${xOf(ms) + 12}px;top:20px` }, Format.clock(ms)));
   }
   rulerTrack.appendChild(h('div', { style: `position:absolute;left:${xOf(now)}px;top:0;width:4px;height:72px;background:var(--live)` }));
 
@@ -84,11 +85,11 @@ export function guideScreen(sourceId: number, categoryId: string): Screen {
     return h('div', { class: 'g-row' }, cell, h('div', { class: 'g-progs' }, track));
   }
 
-  function programAt(ps: EpgProgram[], t: number): EpgProgram | null {
-    for (const p of ps) if (p.startAt <= t && t < p.endAt) return p;
-    // Nearest programme after t, else before.
+  function programAt(ps: EpgProgram[], at: number): EpgProgram | null {
+    for (const p of ps) if (p.startAt <= at && at < p.endAt) return p;
+    // Nearest programme after `at`, else before.
     let best: EpgProgram | null = null;
-    for (const p of ps) if (p.endAt > from && (!best || Math.abs(p.startAt - t) < Math.abs(best.startAt - t))) best = p;
+    for (const p of ps) if (p.endAt > from && (!best || Math.abs(p.startAt - at) < Math.abs(best.startAt - at))) best = p;
     return best;
   }
 
@@ -150,10 +151,10 @@ export function guideScreen(sourceId: number, categoryId: string): Screen {
       if (onChannel) { actions.playChannel(ch, categoryId); return; }
       const p = programAt(progsOf(ch), focusTime);
       if (!p) { actions.playChannel(ch, categoryId); return; }
-      const t = Date.now();
-      if (p.startAt <= t && t < p.endAt) actions.playChannel(ch, categoryId);
-      else if (p.endAt <= t && ch.archiveDays > 0 && p.startAt >= t - ch.archiveDays * 86_400_000) actions.playCatchup(ch, p);
-      else if (p.endAt <= t) app().toast('Replay non disponibile per questo canale');
+      const at = Date.now();
+      if (p.startAt <= at && at < p.endAt) actions.playChannel(ch, categoryId);
+      else if (p.endAt <= at && ch.archiveDays > 0 && p.startAt >= at - ch.archiveDays * 86_400_000) actions.playCatchup(ch, p);
+      else if (p.endAt <= at) app().toast(t('Replay non disponibile per questo canale'));
       else app().toast(`${Format.dayTime(p.startAt)} · ${p.title}`);
     },
     focusedRect: () => list.el.getBoundingClientRect(),
@@ -176,7 +177,7 @@ export function guideScreen(sourceId: number, categoryId: string): Screen {
     const unique = ids.filter((x, i) => ids.indexOf(x) === i);
     try { programs = await core.epg.guide(sourceId, unique, from, to); } catch { programs = {}; }
     clear(host);
-    if (!channels.length) { host.appendChild(emptyState('calendar_view_week', 'Nessun canale in questa categoria')); scope.ensure(); return; }
+    if (!channels.length) { host.appendChild(emptyState('calendar_view_week', t('Nessun canale in questa categoria'))); scope.ensure(); return; }
     host.appendChild(list.el);
     scrollToProgram({ channelEpgId: '', startAt: now - HALF_HOUR, endAt: now, title: '', description: null });
     list.setItems(channels);

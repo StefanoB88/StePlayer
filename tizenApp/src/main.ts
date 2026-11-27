@@ -1,6 +1,8 @@
 // StePlayer for Samsung (Tizen) and LG (webOS) TVs — entry point.
 import './polyfills.ts';
+import './ui/lang.ts'; // first: sets the language before any screen module builds its texts
 import { createCore } from './core/index.ts';
+import { t } from './core/util/i18n.ts';
 import { App, setApp } from './ui/app.ts';
 import { h } from './ui/dom.ts';
 import { mapKey, registerRemoteKeys, type KeyPress } from './ui/keys.ts';
@@ -101,7 +103,7 @@ async function boot(): Promise<void> {
     }
   } catch (e) {
     root.appendChild(h('div', { class: 'screen', style: 'display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center' },
-      h('div', { class: 't-headline-s' }, 'Impossibile avviare StePlayer'),
+      h('div', { class: 't-headline-s' }, t('Impossibile avviare StePlayer')),
       h('div', { class: 't-body-m c2', style: 'margin-top:16px;max-width:1100px' }, (e as Error).message || String(e))));
     if (__DEV__) console.error(e);
   }

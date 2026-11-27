@@ -4,6 +4,7 @@ import type { ExpiryNotice, Source } from '../api.ts';
 import type { Ctx } from '../data/context.ts';
 import { S } from '../data/db.ts';
 import type { SourceRepository } from '../data/sourceRepository.ts';
+import { t } from '../util/i18n.ts';
 import { DAY, nowMillis } from '../util/time.ts';
 
 const KEY_ENABLED = 'expiry_reminders_enabled';
@@ -18,9 +19,9 @@ export function noticesFor(list: Source[], now: number): ExpiryNotice[] {
     if (left > 3 * DAY) continue;
     const days = left <= 0 ? 0 : Math.trunc((left + DAY - 1) / DAY);
     let message: string;
-    if (left <= 0) message = `L'abbonamento «${s.name}» è scaduto.`;
-    else if (days <= 1) message = `L'abbonamento «${s.name}» scade entro 24 ore.`;
-    else message = `L'abbonamento «${s.name}» scade tra ${days} giorni.`;
+    if (left <= 0) message = t("L'abbonamento «{name}» è scaduto.", { name: s.name });
+    else if (days <= 1) message = t("L'abbonamento «{name}» scade entro 24 ore.", { name: s.name });
+    else message = t("L'abbonamento «{name}» scade tra {days} giorni.", { name: s.name, days }); // always 2 or 3 days here
     out.push({ sourceId: s.id, sourceName: s.name, expiresAtMs: exp, daysLeft: days, expired: left <= 0, message });
   }
   return out;

@@ -4,6 +4,7 @@ import type { PlayableStream, BufferProfile } from '../../core/api.ts';
 export interface EngineTrack { index: number; language: string | null; label: string | null; channels: number }
 
 export interface EngineFailure {
+  /** For debugging only: the player shows the core's PlaybackError, chosen from the flags below. */
   message: string;
   /** Container/codec the device can't decode. */
   unsupported?: boolean;
@@ -41,6 +42,11 @@ export interface PlayerEngine {
   /** 0 = fit, 1 = fill, 2 = zoom */
   setAspect(mode: number): void;
   stats(): string[];
+}
+
+/** One line of the statistics overlay (monospace): the label in a fixed-width column, then the value. */
+export function statLine(label: string, value: string): string {
+  return `${label.padEnd(12)} ${value}`;
 }
 
 interface AvPlayApi { open(url: string): void }

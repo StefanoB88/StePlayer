@@ -201,10 +201,17 @@ private struct IOSPlayerContent: View {
             let env = ProcessInfo.processInfo.environment
             guard env["STEPLAYER_DEMO_CONTROLS"] == "1" || env["STEPLAYER_DEMO_ZAP"] == "1" else { return }
             try? await Task.sleep(for: .seconds(6))
+            // STEPLAYER_DEMO_SELECT_AUDIO=<n>: picks the n-th audio track (0-based) as a tap in the Audio dialog would,
+            // 6 s before the rest (track switching and engine changes without touches).
+            if let n = env["STEPLAYER_DEMO_SELECT_AUDIO"].flatMap(Int.init), n < vm.audioTracks.count {
+                vm.selectAudio(vm.audioTracks[n])
+                try? await Task.sleep(for: .seconds(6))
+            }
             if env["STEPLAYER_DEMO_ZAP"] == "1" { vm.zap(1) } else { demoPinned = true; poke() }
-            // STEPLAYER_DEMO_SHEET=menu|text|sleep|speed|aspect (with STEPLAYER_DEMO_CONTROLS=1): opens that dialog.
+            // STEPLAYER_DEMO_SHEET=menu|text|sleep|speed|aspect|audio (with STEPLAYER_DEMO_CONTROLS=1): opens that dialog.
             switch env["STEPLAYER_DEMO_SHEET"] {
             case "menu": open(.menu)
+            case "audio": open(.audio)
             case "text": open(.text)
             case "sleep": open(.sleep)
             case "speed": open(.speed)
@@ -404,8 +411,10 @@ private struct IOSPlayerContent: View {
         let dismiss = { sheet = nil }
         switch s {
         case .audio:
-            OptionsDialog(title: "Audio", options: vm.audioTracks.map { ($0.name, $0.isSelected) },
-                          onSelect: { vm.selectAudio(vm.audioTracks[$0]) }, onDismiss: dismiss)
+            // The list can change while the dialog is open (tracks that show up late): select from the one shown.
+            let tracks = vm.audioTracks
+            OptionsDialog(title: "Audio", options: tracks.map { ($0.name, $0.isSelected) },
+                          onSelect: { vm.selectAudio(tracks[$0]) }, onDismiss: dismiss)
         case .text:
             let st = vm.subtitleStyle
             let current = vm.subtitleTracks.first { $0.isSelected }?.name ?? "Disattivati"
@@ -674,6 +683,7 @@ private struct TVPlayerContent: View {
         }
         .sheet(isPresented: $vm.showSyncPanel) { TVSyncPanel(vm: vm) }
         .sheet(isPresented: $vm.showSubtitlePanel) { TVSubtitlePanel(vm: vm) }
+        .sheet(isPresented: $vm.showAudioPanel) { TVAudioPanel(vm: vm) }
         .onChange(of: vm.channel?.id) { _, _ in vm.showChannelList = false }
     }
 }
@@ -714,7 +724,16 @@ private struct TVPlayerController: UIViewControllerRepresentable {
 
     /// Transport-bar menus (Android "Opzioni"): channel list, last channel, sleep timer, sync, stats, diagnosis.
     @MainActor static func menu(_ vm: PlayerViewModel, diagnose: @escaping () -> Void) -> [UIMenuElement] {
-        var items: [UIMenuElement] = [subtitleMenu(vm)]
+        var items: [UIMenuElement] = []
+        // Also the tracks the system panel doesn't know: a file's tracks outside an alternate group, the audio
+        // streams muxed in a channel's HLS segments (played by reopening the stream with VLC).
+        if vm.audioTracks.count > 1 {
+            items.append(UIMenu(title: "Audio", image: UIImage(systemName: "music.note"), options: .singleSelection,
+                                children: vm.audioTracks.map { t in
+                UIAction(title: t.name, state: t.isSelected ? .on : .off) { _ in vm.selectAudio(t) }
+            }))
+        }
+        items.append(subtitleMenu(vm))
         if vm.isLive && vm.zapList.count > 1 {
             items.append(UIAction(title: "Canali", image: UIImage(systemName: "list.bullet")) { _ in vm.showChannelList = true })
         }
@@ -798,6 +817,17 @@ private struct TVSyncPanel: View {
     }
 }
 
+/// Audio track on tvOS with the custom (VLC) player: same dialog as the iOS player.
+private struct TVAudioPanel: View {
+    @Bindable var vm: PlayerViewModel
+
+    var body: some View {
+        let tracks = vm.audioTracks
+        OptionsDialog(title: "Audio", options: tracks.map { ($0.name, $0.isSelected) },
+                      onSelect: { vm.selectAudio(tracks[$0]) }, onDismiss: { vm.showAudioPanel = false })
+    }
+}
+
 /// Subtitle track and style on tvOS with the custom (VLC) player: same menu as the iOS player.
 private struct TVSubtitlePanel: View {
     @Bindable var vm: PlayerViewModel
@@ -861,6 +891,9 @@ private struct TVCustomPlayer: View {
                         RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 76, tint: .white) { vm.seek(by: -10) }
                         playPause
                         RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 76, tint: .white) { vm.seek(by: 10) }
+                    }
+                    if vm.audioTracks.count > 1 {
+                        RoundIconButton(symbol: "music.note", label: "Audio", size: 76, tint: .white) { vm.showAudioPanel = true }
                     }
                     RoundIconButton(symbol: "captions.bubble", label: "Sottotitoli", size: 76, tint: .white) { vm.showSubtitlePanel = true }
                     RoundIconButton(symbol: "waveform", label: "Sincronizzazione audio", size: 76, tint: .white) { vm.showSyncPanel = true }

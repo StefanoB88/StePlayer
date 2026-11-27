@@ -2,8 +2,8 @@
 //   screenshot-1..5-1920x1080.jpg  Home, Live, Guida TV, Film, Serie (≤ 1 MB each)
 //   icon-400x400.png               Square store icon
 // Screenshots use only the fictional dev catalogue (invented names, generated abstract artwork):
-//   npm run build:webos && BUILD_DIR=build-webos NO_EXPIRY=1 node dev/server.mjs 8080   (in another terminal)
-//   node dev/lg-store-assets.mjs
+//   npm run build:webos && BUILD_DIR=build-webos NO_EXPIRY=1 CATALOG_LANG=en node dev/server.mjs 8080   (in another terminal)
+//   node dev/lg-store-assets.mjs            (English, the store's default language; APP_LANG=it for Italian)
 import puppeteer from 'puppeteer-core';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
@@ -15,6 +15,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, '../store/lg/images');
 const tmp = join(root, 'dev/shots/lg-store');
 const URL = process.env.URL || 'http://127.0.0.1:8080/';
+// The app follows the TV language (Italian, or English for every other one): the store images are in English.
+const APP_LANG = process.env.APP_LANG === 'it' ? 'it' : 'en';
 rmSync(tmp, { recursive: true, force: true });
 mkdirSync(tmp, { recursive: true });
 mkdirSync(out, { recursive: true });
@@ -41,7 +43,7 @@ await page.evaluateOnNewDocument(() => {
   window.PalmSystem = { platformBack() {} };
   window.PalmServiceBridge = class { call() { setTimeout(() => this.onservicecallback('{"returnValue":true}'), 20); } };
 });
-await page.goto(URL, { waitUntil: 'load' });
+await page.goto(`${URL}?lang=${APP_LANG}`, { waitUntil: 'load' });
 async function keys(name, n = 1, gap = 200) { for (let i = 0; i < n; i++) { await page.keyboard.press(name); await sleep(gap); } }
 async function type(text) { await page.keyboard.press('Enter'); await sleep(250); await page.keyboard.type(text, { delay: 15 }); await page.keyboard.press('Enter'); await sleep(250); }
 async function settle(extra = 800) {
@@ -78,7 +80,7 @@ await settle();
 shots.push(await shot('live'));
 // 3. Guida TV: icon button (title "Guida TV") in the Live top bar
 const guide = await page.evaluate(() => {
-  const e = document.querySelector('[data-focus][title="Guida TV"]');
+  const e = document.querySelector('[data-focus][title="Guida TV"], [data-focus][title="TV Guide"]');
   if (!e) return null;
   const r = e.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
@@ -108,7 +110,7 @@ shots.forEach((p, i) => {
 // Square store icon.
 const icon = await browser.newPage();
 await icon.setViewport({ width: 400, height: 400, deviceScaleFactor: 1 });
-await icon.setContent(`<!doctype html><html><head><style>*{margin:0;padding:0}svg{display:block}</style></head><body>${iconSvg(400)}</body></html>`);
+await icon.setContent(`<!doctype html><html><head><style>*{margin:0;padding:0}svg{display:block}</style></head><body>${iconSvg(400, { solid: true })}</body></html>`);
 await icon.screenshot({ path: join(out, 'icon-400x400.png'), clip: { x: 0, y: 0, width: 400, height: 400 } });
 
 await browser.close();

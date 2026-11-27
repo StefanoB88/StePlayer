@@ -17,6 +17,7 @@ import { SearchIndex } from './search/searchIndex.ts';
 import { SmartSearch } from './search/smartSearch.ts';
 import { PlayerPreferences } from './settings/playerPreferences.ts';
 import { Emitter } from './util/emitter.ts';
+import { t } from './util/i18n.ts';
 import { XtreamClient, XtreamException } from './xtream/client.ts';
 import { ChannelZapper } from './zap/channelZapper.ts';
 
@@ -47,7 +48,7 @@ export interface CoreOptions {
 
 export async function createCore(options: CoreOptions = {}): Promise<Core> {
   const factory = options.indexedDB ?? (globalThis as { indexedDB?: IDBFactory }).indexedDB;
-  if (!factory) throw new Error('Archivio locale non disponibile su questo dispositivo');
+  if (!factory) throw new Error(t('Archivio locale non disponibile su questo dispositivo'));
   const db = await openDb(factory, options.dbName);
   const events = new Emitter<CoreEvent>();
   const ctx: Ctx = {

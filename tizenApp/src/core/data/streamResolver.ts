@@ -1,5 +1,6 @@
 // Port of data/StreamResolver.kt (downloads are out of scope on TV).
 import type { Channel, EpgProgram, Episode, Movie, PlayableStream, Source } from '../api.ts';
+import { t } from '../util/i18n.ts';
 import { clamp, extensionOf, pad2, substringAfter, substringBefore } from '../util/text.ts';
 import { fromEpochSeconds, nowMillis } from '../util/time.ts';
 import { XtreamUrls } from '../xtream/urls.ts';
@@ -31,7 +32,7 @@ export class StreamResolver {
 
   private async source(id: number): Promise<Source> {
     const s = await this.sources.byId(id);
-    if (!s) throw new StreamException('Lista non trovata');
+    if (!s) throw new StreamException(t('Lista non trovata'));
     return s;
   }
 
@@ -41,7 +42,7 @@ export class StreamResolver {
 
   private async creds(source: Source) {
     const c = await this.sources.xtreamCredentials(source);
-    if (!c) throw new StreamException('Credenziali mancanti');
+    if (!c) throw new StreamException(t('Credenziali mancanti'));
     return c;
   }
 
@@ -59,13 +60,13 @@ export class StreamResolver {
       return { url: XtreamUrls.live(creds, channel.id, ext), headers: this.headers(source), isLive: true, container: ext };
     }
     const row = await this.catalog.channelRecord(channel.sourceId, channel.id);
-    if (!row || row.url == null) throw new StreamException('Canale non trovato');
+    if (!row || row.url == null) throw new StreamException(t('Canale non trovato'));
     return { url: row.url, headers: this.headers(source), isLive: true, container: extensionOf(row.url) };
   }
 
   /** Catch-up playback of a past programme. */
   async catchup(channel: Channel, program: EpgProgram): Promise<PlayableStream> {
-    if (channel.archiveDays <= 0) throw new StreamException('Questo canale non supporta il replay');
+    if (channel.archiveDays <= 0) throw new StreamException(t('Questo canale non supporta il replay'));
     const source = await this.source(channel.sourceId);
     const durationMin = clamp(Math.trunc((program.endAt - program.startAt) / 60_000), 1, MAX_CATCHUP_MINUTES);
     if (source.type === 'XTREAM') {
@@ -74,9 +75,9 @@ export class StreamResolver {
       return { url, headers: this.headers(source), isLive: false, container: 'ts' };
     }
     const row = await this.catalog.channelRecord(channel.sourceId, channel.id);
-    if (!row || row.url == null) throw new StreamException('Canale non trovato');
+    if (!row || row.url == null) throw new StreamException(t('Canale non trovato'));
     const url = CatchupTemplates.build(row.url, row.cu, program.startAt, program.endAt);
-    if (url == null) throw new StreamException('Replay non disponibile per questo canale');
+    if (url == null) throw new StreamException(t('Replay non disponibile per questo canale'));
     return { url, headers: this.headers(source), isLive: false, container: extensionOf(url) };
   }
 
@@ -87,7 +88,7 @@ export class StreamResolver {
       url = XtreamUrls.movie(await this.creds(source), movie.id, movie.extension);
     } else {
       const row = await this.catalog.movieRecord(movie.sourceId, movie.id);
-      if (!row || row.url == null) throw new StreamException('Film non trovato');
+      if (!row || row.url == null) throw new StreamException(t('Film non trovato'));
       url = row.url;
     }
     return { url, headers: this.headers(source), isLive: false, container: movie.extension ?? extensionOf(url) };
@@ -100,7 +101,7 @@ export class StreamResolver {
       url = XtreamUrls.episode(await this.creds(source), episode.id, episode.extension);
     } else {
       const row = await this.catalog.episodeRecord(episode.sourceId, episode.id);
-      if (!row || row.url == null) throw new StreamException('Episodio non trovato');
+      if (!row || row.url == null) throw new StreamException(t('Episodio non trovato'));
       url = row.url;
     }
     return { url, headers: this.headers(source), isLive: false, container: episode.extension ?? extensionOf(url) };

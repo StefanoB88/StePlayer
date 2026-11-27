@@ -1,5 +1,6 @@
 // Series detail (Android ui/vod/SeriesDetail.kt): header, "Riproduci · S1 E2" (resume / next episode),
 // favourite, season chips, episode list with progress.
+import { t } from '../../core/util/i18n.ts';
 import type { Episode, Series, SeriesDetail, WatchProgress } from '../../core/api.ts';
 import { app, type Screen } from '../app.ts';
 import { h, clear, append } from '../dom.ts';
@@ -68,29 +69,29 @@ export function seriesScreen(sourceId: number, id: string): Screen {
     if (next) {
       const [ep, pos] = next;
       const label = `S${ep.season} E${ep.number}`;
-      buttons.appendChild(primaryButton(pos > 30_000 ? `Riprendi da ${Format.duration(pos)}  ·  ${label}` : `Riproduci  ·  ${label}`, () => play(ep, pos), 'play_arrow'));
+      buttons.appendChild(primaryButton(`${pos > 30_000 ? t('Riprendi da {time}', { time: Format.duration(pos) }) : t('Riproduci')}  ·  ${label}`, () => play(ep, pos), 'play_arrow'));
     }
     buttons.appendChild(secondaryButton('', () => toggleFavorite(), favorite ? 'favorite' : 'favorite_border', { tint: favorite ? 'var(--live)' : undefined }));
     if (s.plot || (detail && detail.cast)) {
-      buttons.appendChild(secondaryButton('Trama completa', () => textDialog(s.name, [
-        s.plot, s.genre ? `Genere: ${s.genre}` : null, detail && detail.director ? `Regia: ${detail.director}` : null,
-        detail && detail.cast ? `Cast: ${detail.cast}` : null,
+      buttons.appendChild(secondaryButton(t('Trama completa'), () => textDialog(s.name, [
+        s.plot, s.genre ? `${t('Genere')}: ${s.genre}` : null, detail && detail.director ? `${t('Regia')}: ${detail.director}` : null,
+        detail && detail.cast ? `${t('Cast')}: ${detail.cast}` : null,
       ]), 'notes'));
     }
     col.appendChild(buttons);
     if (s.plot) col.appendChild(h('div', { class: 't-body-l', style: 'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;width:92%;margin:8px 0 16px;color:rgba(245,247,250,0.9)' }, s.plot));
-    append(col, [metaLine('Cast', detail && detail.cast, 2), metaLine('Regia', detail && detail.director, 1)]);
+    append(col, [metaLine(t('Cast'), detail && detail.cast, 2), metaLine(t('Regia'), detail && detail.director, 1)]);
     content.appendChild(hero.el);
 
     let seasonRow: HTMLElement | null = null;
     if (seasons().length > 1) {
       seasonRow = h('div', { class: 'chips', style: 'padding:32px 56px 16px' });
-      for (const n of seasons()) seasonRow.appendChild(chip(`Stagione ${n}`, n === selectedSeason(), () => { season = n; render(); scope.focus(zones.seasons || null); }));
+      for (const n of seasons()) seasonRow.appendChild(chip(t('Stagione {n}', { n }), n === selectedSeason(), () => { season = n; render(); scope.focus(zones.seasons || null); }));
       content.appendChild(seasonRow);
     }
     const list = h('div', { class: 'col', style: 'padding:16px 72px 64px' });
     if (loadingEpisodes) list.appendChild(h('div', { class: 'row', style: 'justify-content:center;padding:64px' }, h('div', { class: 'spinner' })));
-    else if (!episodes().length) list.appendChild(h('div', { class: 't-body-l c2', style: 'padding:48px 16px' }, 'Nessun episodio disponibile'));
+    else if (!episodes().length) list.appendChild(h('div', { class: 't-body-l c2', style: 'padding:48px 16px' }, t('Nessun episodio disponibile')));
     else for (const ep of episodes()) list.appendChild(episodeRow(ep));
     content.appendChild(list);
 
@@ -119,9 +120,9 @@ export function seriesScreen(sourceId: number, id: string): Screen {
     const thumb = artImage(ep.image, ep.title);
     thumb.style.cssText += ';position:absolute;left:0;top:0;width:100%;height:100%';
     const frac = p && p.durationMs > 0 ? p.positionMs / p.durationMs : 0;
-    const t = h('div', { style: 'position:relative;width:280px;height:158px;border-radius:20px;overflow:hidden;flex:0 0 auto;margin-right:24px' }, thumb,
+    const thumbBox = h('div', { style: 'position:relative;width:280px;height:158px;border-radius:20px;overflow:hidden;flex:0 0 auto;margin-right:24px' }, thumb,
       frac > 0 ? h('div', { style: 'position:absolute;left:12px;right:12px;bottom:12px' }, progressBar(frac, 'thin')) : null);
-    const row = h('div', { class: 'row s101', 'data-focus': true, style: 'background:var(--surface);border-radius:28px;padding:20px;margin:10px 0' }, t,
+    const row = h('div', { class: 'row s101', 'data-focus': true, style: 'background:var(--surface);border-radius:28px;padding:20px;margin:10px 0' }, thumbBox,
       h('div', { class: 'col grow' },
         h('div', { class: 't-title-s clamp2' }, `${ep.number}. ${ep.title}`),
         Format.minutes(ep.durationSec) ? h('div', { class: 't-body-s c2' }, Format.minutes(ep.durationSec) || '') : null,
@@ -147,7 +148,7 @@ export function seriesScreen(sourceId: number, id: string): Screen {
     const s = await core.catalog.seriesById(sourceId, id).catch(() => null);
     if (!s) {
       clear(content);
-      content.appendChild(emptyState('video_library', 'Nessuna serie in questa categoria'));
+      content.appendChild(emptyState('video_library', t('Nessuna serie in questa categoria')));
       scope.zones = [topBar.zone];
       scope.ensure();
       return;

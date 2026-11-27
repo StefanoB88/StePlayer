@@ -3,6 +3,7 @@
 //
 // Browsers forbid the User-Agent header on fetch/XHR, so catalog requests never send one; the
 // configured user agent travels in PlayableStream.headers for the player instead.
+import { t } from '../util/i18n.ts';
 
 export interface HttpResponse {
   readonly status: number;
@@ -25,7 +26,7 @@ export interface Http {
  */
 export type HttpFailure = 'connect' | 'timeout' | 'interrupted';
 
-/** Network failure with an Italian message (never contains the URL: it may carry credentials). */
+/** Network failure with a message in the app language (never contains the URL: it may carry credentials). */
 export class HttpError extends Error {
   readonly failure: HttpFailure;
   constructor(message: string, failure: HttpFailure = 'connect') {
@@ -76,7 +77,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => void): Promi
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       onTimeout();
-      reject(new HttpError('Il server non risponde (tempo scaduto)', 'timeout'));
+      reject(new HttpError(t('Il server non risponde (tempo scaduto)'), 'timeout'));
     }, ms);
     p.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
   });
@@ -108,7 +109,7 @@ export function createFetchHttp(options: FetchHttpOptions = {}): Http {
       response = await withTimeout(fetch(url, init as RequestInit), connectTimeout, () => { if (ctrl) ctrl.abort(); });
     } catch (e) {
       if (e instanceof HttpError) throw e;
-      throw new HttpError('Connessione al server non riuscita');
+      throw new HttpError(t('Connessione al server non riuscita'));
     }
     const body = response.body as unknown as { getReader(): MinimalReader } | null;
     let reader: MinimalReader | null = body ? body.getReader() : null;
@@ -142,7 +143,7 @@ export function createFetchHttp(options: FetchHttpOptions = {}): Http {
         } catch (e) {
           cancel();
           if (e instanceof HttpError) throw e;
-          throw new HttpError('Connessione interrotta durante il download', 'interrupted');
+          throw new HttpError(t('Connessione interrotta durante il download'), 'interrupted');
         }
         if (r.done || !r.value) { done = true; reader = null; return null; }
         return r.value;

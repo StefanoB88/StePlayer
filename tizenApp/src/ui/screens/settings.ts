@@ -1,5 +1,6 @@
 // Settings (Android ui/settings/Settings.kt + PlaybackSettings.kt), adapted to the TV: no decoder/frame-rate
 // options (the Samsung player always decodes in hardware and matches the frame rate itself).
+import { t } from '../../core/util/i18n.ts';
 import type { BufferMode, Category, ContentType, PlayerSettings, Source, SubtitleMode, SubtitleStyle } from '../../core/api.ts';
 import { app, type Screen } from '../app.ts';
 import { h, icon, clear } from '../dom.ts';
@@ -13,7 +14,7 @@ import { syncDialog } from './syncDialog.ts';
 
 const VERSION = '1.0.0';
 export const PREFERRED_LANGUAGES: [string | null, string][] = [
-  [null, 'Lingua del dispositivo'], ['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français'],
+  [null, t('Lingua del dispositivo')], ['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français'],
   ['de', 'Deutsch'], ['pt', 'Português'], ['ro', 'Română'], ['ar', 'العربية'],
 ];
 
@@ -70,7 +71,7 @@ function topBarWithBack(title: string): { el: HTMLElement; zone: ElementsZone } 
 
 export function settingsScreen(): Screen {
   const core = app().core;
-  const top = topBarWithBack('Impostazioni');
+  const top = topBarWithBack(t('Impostazioni'));
   const column = h('div', { style: 'width:1400px;margin:0 auto;padding:16px 0 96px' });
   const scroller = h('div', { style: 'position:absolute;left:0;right:0;top:152px;bottom:0;overflow:hidden' }, column);
   makeTrack(scroller);
@@ -93,56 +94,56 @@ export function settingsScreen(): Screen {
     clear(column);
     const active = session.source;
 
-    column.appendChild(sectionBox('Liste', [
+    column.appendChild(sectionBox(t('Liste'), [
       ...session.sources.map((s) => sourceRow(s, active ? active.id === s.id : false)),
-      settingRow('add', 'Aggiungi lista', null, () => app().push(addSourceScreen({
+      settingRow('add', t('Aggiungi lista'), null, () => app().push(addSourceScreen({
         canGoBack: true,
         onSaved: (id) => { app().pop(); app().push(syncScreen(id, () => { app().pop(); session.reload(); render(); })); },
       }))),
     ]));
 
     if (active) {
-      const lastSync = active.lastSyncAt ? Format.dayTime(active.lastSyncAt) : 'mai';
+      const lastSync = active.lastSyncAt ? Format.dayTime(active.lastSyncAt) : t('mai');
       const rows: (HTMLElement | null)[] = [
-        settingRow('refresh', 'Sincronizza ora', syncing ? 'Sincronizzazione…' : `Ultima sincronizzazione: ${lastSync}`, () => syncNow(active.id), syncing),
-        settingRow('calendar_view_week', 'Aggiorna EPG', active.lastEpgSyncAt ? `Ultima sincronizzazione: ${Format.dayTime(active.lastEpgSyncAt)}` : null, () => refreshEpg(active), epgBusy),
-        active.type === 'XTREAM' ? settingRow('info', 'Account', [
-          `Scadenza: ${active.expiresAt ? Format.date(active.expiresAt) : 'illimitata'}`,
-          active.maxConnections != null ? `Connessioni massime: ${active.maxConnections}` : null,
+        settingRow('refresh', t('Sincronizza ora'), syncing ? t('Sincronizzazione…') : t('Ultima sincronizzazione: {when}', { when: lastSync }), () => syncNow(active.id), syncing),
+        settingRow('calendar_view_week', t('Aggiorna EPG'), active.lastEpgSyncAt ? t('Ultima sincronizzazione: {when}', { when: Format.dayTime(active.lastEpgSyncAt) }) : null, () => refreshEpg(active), epgBusy),
+        active.type === 'XTREAM' ? settingRow('info', t('Account'), [
+          t('Scadenza: {date}', { date: active.expiresAt ? Format.date(active.expiresAt) : t('illimitata') }),
+          active.maxConnections != null ? t('Connessioni massime: {n}', { n: active.maxConnections }) : null,
         ].filter(Boolean).join('  ·  ')) : null,
-        settingRow('live_tv', 'Categorie visibili · Live', 'Nascondi le categorie che non ti interessano', () => app().push(categoriesScreen(active.id, 'LIVE'))),
-        settingRow('movie', 'Categorie visibili · Film', null, () => app().push(categoriesScreen(active.id, 'MOVIE'))),
-        settingRow('video_library', 'Categorie visibili · Serie', null, () => app().push(categoriesScreen(active.id, 'SERIES'))),
+        settingRow('live_tv', t('Categorie visibili · Live'), t('Nascondi le categorie che non ti interessano'), () => app().push(categoriesScreen(active.id, 'LIVE'))),
+        settingRow('movie', t('Categorie visibili · Film'), null, () => app().push(categoriesScreen(active.id, 'MOVIE'))),
+        settingRow('video_library', t('Categorie visibili · Serie'), null, () => app().push(categoriesScreen(active.id, 'SERIES'))),
       ];
       column.appendChild(sectionBox(active.name, rows));
     }
 
     if (ps) {
       const s = ps;
-      column.appendChild(sectionBox('Riproduzione', [
-        choiceRow('Chiedi se stai ancora guardando', [[0, 'Mai'], [2, '2 ore'], [3, '3 ore'], [4, '4 ore'], [6, '6 ore']], s.stillWatchingAfterHours,
+      column.appendChild(sectionBox(t('Riproduzione'), [
+        choiceRow(t('Chiedi se stai ancora guardando'), [0, 2, 3, 4, 6].map((n): [number, string] => [n, n ? t('{n} ore', { n }) : t('Mai')]), s.stillWatchingAfterHours,
           (v) => updatePlayer((x) => ({ ...x, stillWatchingAfterHours: v }))),
-        choiceRow<BufferMode>('Buffer', [['LARGE', 'Grande (predefinito)'], ['AUTO', 'Automatico'], ['NORMAL', 'Normale']], s.bufferMode,
+        choiceRow<BufferMode>(t('Buffer'), [['LARGE', t('Grande (predefinito)')], ['AUTO', t('Automatico')], ['NORMAL', t('Normale')]], s.bufferMode,
           (v) => updatePlayer((x) => ({ ...x, bufferMode: v }))),
-        choiceRow('Lingua audio preferita', PREFERRED_LANGUAGES, s.preferredAudioLanguages[0] || null,
+        choiceRow(t('Lingua audio preferita'), PREFERRED_LANGUAGES, s.preferredAudioLanguages[0] || null,
           (v) => updatePlayer((x) => ({ ...x, preferredAudioLanguages: v ? [v] : [] }))),
-        switchRow('info', 'Mostra statistiche nel player', 'Statistiche', s.showStatsOverlay, (v) => updatePlayer((x) => ({ ...x, showStatsOverlay: v }))),
-        settingRow('closed_caption', 'Sottotitoli', null, () => app().push(subtitlesScreen())),
+        switchRow('info', t('Mostra statistiche nel player'), t('Statistiche'), s.showStatsOverlay, (v) => updatePlayer((x) => ({ ...x, showStatsOverlay: v }))),
+        settingRow('closed_caption', t('Sottotitoli'), null, () => app().push(subtitlesScreen())),
       ]));
     }
 
-    column.appendChild(sectionBox('Avvisi di scadenza', [
-      switchRow('info', 'Avvisi di scadenza', 'Ti avvisiamo 3 giorni e 1 giorno prima della scadenza comunicata dal provider.', expiry, async (v) => {
+    column.appendChild(sectionBox(t('Avvisi di scadenza'), [
+      switchRow('info', t('Avvisi di scadenza'), t('Ti avvisiamo 3 giorni e 1 giorno prima della scadenza comunicata dal provider.'), expiry, async (v) => {
         await core.reminders.setEnabled(v); render();
       }),
     ]));
-    column.appendChild(sectionBox('Note legali', [
+    column.appendChild(sectionBox(t('Note legali'), [
       infoRow('info', DISCLAIMER),
-      infoRow('lock', 'Privacy', 'StePlayer non raccoglie alcun dato. Liste, preferiti e cronologia restano solo su questo televisore.'),
-      infoRow('info', 'StePlayer non è affiliato con alcun provider e non fornisce contenuti, liste o abbonamenti.'),
-      infoRow('info', 'Informativa privacy e termini d\'uso', 'stefanob88.github.io/steplayerwebsite'),
+      infoRow('lock', t('Privacy'), t('StePlayer non raccoglie alcun dato. Liste, preferiti e cronologia restano solo su questo televisore.')),
+      infoRow('info', t('StePlayer non è affiliato con alcun provider e non fornisce contenuti, liste o abbonamenti.')),
+      infoRow('info', t("Informativa privacy e termini d'uso"), 'stefanob88.github.io/steplayerwebsite'),
     ]));
-    column.appendChild(sectionBox('Informazioni', [infoRow('info', 'StePlayer', `Versione ${VERSION}`)]));
+    column.appendChild(sectionBox(t('Informazioni'), [infoRow('info', 'StePlayer', t('Versione {v}', { v: VERSION }))]));
 
     if (focusedIndex >= 0 && scope.current === zone) {
       const items = zone.items();
@@ -155,13 +156,13 @@ export function settingsScreen(): Screen {
   }
 
   function sourceRow(s: Source, isActive: boolean): HTMLElement {
-    const host = s.type === 'XTREAM' ? s.url.replace(/^[a-z]+:\/\//i, '').split('/')[0] : 'lista';
+    const host = s.type === 'XTREAM' ? s.url.replace(/^[a-z]+:\/\//i, '').split('/')[0] : t('lista');
     const row = h('div', { class: 'row', style: 'padding:20px 36px' },
       h('div', { class: 'col grow' },
         h('div', { class: 'row' }, h('span', { class: 't-body-l' }, s.name),
           isActive ? h('span', { style: 'color:var(--success);margin-left:16px' }, icon('check_circle', 32)) : null),
         h('div', { class: 't-body-s c2' }, `${s.type === 'XTREAM' ? 'Server' : 'M3U'} · ${host}`)));
-    if (!isActive) row.appendChild(secondaryButton('Usa', async () => {
+    if (!isActive) row.appendChild(secondaryButton(t('Usa'), async () => {
       await core.sources.setActive(s.id);
       await session.reload();
       core.sync.syncIfStale(s.id).catch(() => undefined);
@@ -172,8 +173,8 @@ export function settingsScreen(): Screen {
       editId: s.id, canGoBack: true, onSaved: () => { app().pop(); render(); },
     })));
     const del = h('div', { class: 'iconbtn s110', 'data-focus': true, style: 'color:var(--text2)' }, icon('delete', 48));
-    del.addEventListener('click', () => confirmDialog('Elimina',
-      `Eliminare la lista “${s.name}”? Preferiti e progressi di questa lista verranno rimossi.`, 'Elimina', async () => {
+    del.addEventListener('click', () => confirmDialog(t('Elimina'),
+      t('Eliminare la lista “{name}”? Preferiti e progressi di questa lista verranno rimossi.', { name: s.name }), t('Elimina'), async () => {
         await core.sources.delete(s.id);
         await session.reload();
         if (!session.sources.length) {
@@ -192,14 +193,14 @@ export function settingsScreen(): Screen {
     if (syncing) return;
     // Blocking popup with step and progress (the row behind is not re-rendered meanwhile: it keeps the focus).
     syncing = true;
-    try { await syncDialog(id, 'Sincronizzazione completata'); } finally { syncing = false; }
+    try { await syncDialog(id, t('Sincronizzazione completata')); } finally { syncing = false; }
     render();
   }
 
   async function refreshEpg(s: Source) {
     if (epgBusy) return;
     epgBusy = true; render();
-    try { await core.epg.refresh(s); app().toast('Guida TV aggiornata'); } catch (e) { app().toast(errorMessage(e)); }
+    try { await core.epg.refresh(s); app().toast(t('Guida TV aggiornata')); } catch (e) { app().toast(errorMessage(e)); }
     epgBusy = false; render();
   }
 
@@ -209,8 +210,7 @@ export function settingsScreen(): Screen {
 
 function categoriesScreen(sourceId: number, type: ContentType): Screen {
   const core = app().core;
-  const title = type === 'LIVE' ? 'Live' : type === 'MOVIE' ? 'Film' : 'Serie';
-  const top = topBarWithBack(`Categorie visibili · ${title}`);
+  const top = topBarWithBack(type === 'LIVE' ? t('Categorie visibili · Live') : type === 'MOVIE' ? t('Categorie visibili · Film') : t('Categorie visibili · Serie'));
   const column = h('div', { style: 'width:1400px;margin:0 auto;padding:16px 0 96px' });
   const scroller = h('div', { style: 'position:absolute;left:0;right:0;top:152px;bottom:0;overflow:hidden' }, column);
   makeTrack(scroller);
@@ -241,7 +241,7 @@ function categoriesScreen(sourceId: number, type: ContentType): Screen {
 
 function subtitlesScreen(): Screen {
   const core = app().core;
-  const top = topBarWithBack('Sottotitoli');
+  const top = topBarWithBack(t('Sottotitoli'));
   const column = h('div', { style: 'width:1400px;margin:0 auto;padding:16px 0 96px' });
   const scroller = h('div', { style: 'position:absolute;left:0;right:0;top:152px;bottom:0;overflow:hidden' }, column);
   makeTrack(scroller);
@@ -256,14 +256,14 @@ function subtitlesScreen(): Screen {
     const set = async (fn: (x: PlayerSettings) => PlayerSettings) => { await core.playerPreferences.update(fn); render(); };
     clear(column);
     const preview = h('div', { style: 'height:240px;border-radius:32px;margin-bottom:40px;background:linear-gradient(135deg,#2b3456,#121831);display:flex;align-items:flex-end;justify-content:center;padding-bottom:32px' },
-      h('span', { style: subtitleCss(st) }, 'Questo è un esempio di sottotitolo'));
-    column.append(preview, sectionBox('Sottotitoli', [
-      choiceRow<SubtitleMode>('Modalità', [['OFF', 'Disattivati'], ['AUTO', "Automatici (se l'audio è in un'altra lingua)"], ['ALWAYS', 'Sempre']], s.subtitleMode, (v) => set((x) => ({ ...x, subtitleMode: v }))),
-      choiceRow('Lingua', PREFERRED_LANGUAGES, s.preferredSubtitleLanguage, (v) => set((x) => ({ ...x, preferredSubtitleLanguage: v }))),
-      choiceRow('Dimensione', [[0.75, '75%'], [1, '100%'], [1.25, '125%'], [1.5, '150%'], [2, '200%']], st.scale, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, scale: v } }))),
-      choiceRow<SubtitleStyle['color']>('Colore', [['WHITE', 'Bianco'], ['YELLOW', 'Giallo']], st.color, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, color: v } }))),
-      choiceRow<SubtitleStyle['background']>('Sfondo del testo', [['NONE', 'Nessuno'], ['SEMI_TRANSPARENT', 'Semitrasparente'], ['OPAQUE', 'Pieno']], st.background, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, background: v } }))),
-      choiceRow<SubtitleStyle['edge']>('Bordo', [['NONE', 'Nessuno'], ['OUTLINE', 'Contorno'], ['SHADOW', 'Ombra']], st.edge, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, edge: v } }))),
+      h('span', { style: subtitleCss(st) }, t('Questo è un esempio di sottotitolo')));
+    column.append(preview, sectionBox(t('Sottotitoli'), [
+      choiceRow<SubtitleMode>(t('Modalità'), [['OFF', t('Disattivati')], ['AUTO', t("Automatici (se l'audio è in un'altra lingua)")], ['ALWAYS', t('Sempre')]], s.subtitleMode, (v) => set((x) => ({ ...x, subtitleMode: v }))),
+      choiceRow(t('Lingua'), PREFERRED_LANGUAGES, s.preferredSubtitleLanguage, (v) => set((x) => ({ ...x, preferredSubtitleLanguage: v }))),
+      choiceRow(t('Dimensione'), [[0.75, '75%'], [1, '100%'], [1.25, '125%'], [1.5, '150%'], [2, '200%']], st.scale, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, scale: v } }))),
+      choiceRow<SubtitleStyle['color']>(t('Colore'), [['WHITE', t('Bianco')], ['YELLOW', t('Giallo')]], st.color, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, color: v } }))),
+      choiceRow<SubtitleStyle['background']>(t('Sfondo del testo'), [['NONE', t('Nessuno')], ['SEMI_TRANSPARENT', t('Semitrasparente')], ['OPAQUE', t('Pieno')]], st.background, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, background: v } }))),
+      choiceRow<SubtitleStyle['edge']>(t('Bordo'), [['NONE', t('Nessuno')], ['OUTLINE', t('Contorno')], ['SHADOW', t('Ombra')]], st.edge, (v) => set((x) => ({ ...x, subtitleStyle: { ...x.subtitleStyle, edge: v } }))),
     ]));
     if (idx >= 0 && scope.current === zone) { const e = zone.items()[idx]; if (e) zone.focusElement(e); }
     else scope.ensure(zone);

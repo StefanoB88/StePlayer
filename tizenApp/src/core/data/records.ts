@@ -1,6 +1,22 @@
 // Stored record shapes (Kotlin Schema.sq tables) and mappers to the API models (Mappers.kt).
 import type { EpgItem } from './epgBuckets.ts';
 import type { Channel, ContentType, EpgProgram, Episode, Movie, Series, Source, SourceType, WatchProgress } from '../api.ts';
+import { t } from '../util/i18n.ts';
+
+// Two names the core makes up are stored in Italian whatever the app language (the first one also gives the
+// category its id) and are translated when they are read back, so the database never depends on the language.
+/** Category of M3U entries without a group. */
+export const UNCATEGORIZED = 'Senza categoria';
+/** Title of an episode the provider sent without one. */
+export const UNTITLED_EPISODE = 'Episodio';
+
+export function categoryName(stored: string): string {
+  return stored === UNCATEGORIZED ? t('Senza categoria') : stored;
+}
+
+export function episodeTitle(stored: string): string {
+  return stored === UNTITLED_EPISODE ? t('Episodio') : stored;
+}
 
 export interface SourceRecord {
   id?: number;
@@ -88,7 +104,7 @@ export function toSeries(r: SeriesRecord): Series {
 
 export function toEpisode(r: EpisodeRecord): Episode {
   return {
-    sourceId: r.s, seriesId: r.series, id: r.id, season: r.season, number: r.number, title: r.title, plot: r.plot,
+    sourceId: r.s, seriesId: r.series, id: r.id, season: r.season, number: r.number, title: episodeTitle(r.title), plot: r.plot,
     image: r.image, durationSec: r.dur, extension: r.ext,
   };
 }

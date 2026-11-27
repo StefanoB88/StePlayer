@@ -1,4 +1,5 @@
 // Movie detail (Android ui/vod/MovieDetail.kt).
+import { t } from '../../core/util/i18n.ts';
 import type { MovieDetail, WatchProgress } from '../../core/api.ts';
 import { app, type Screen } from '../app.ts';
 import { h, clear, append } from '../dom.ts';
@@ -46,22 +47,22 @@ export function movieScreen(sourceId: number, id: string): Screen {
     if (canResume && progress) {
       const p = progress;
       buttons.append(
-        primaryButton(`Riprendi da ${Format.duration(p.positionMs)}`, () => actions.playMovie(m, p.positionMs), 'play_arrow'),
-        secondaryButton("Dall'inizio", () => actions.playMovie(m, 0), 'replay'));
+        primaryButton(t('Riprendi da {time}', { time: Format.duration(p.positionMs) }), () => actions.playMovie(m, p.positionMs), 'play_arrow'),
+        secondaryButton(t("Dall'inizio"), () => actions.playMovie(m, 0), 'replay'));
     } else {
-      buttons.appendChild(primaryButton('Riproduci', () => actions.playMovie(m, 0), 'play_arrow'));
+      buttons.appendChild(primaryButton(t('Riproduci'), () => actions.playMovie(m, 0), 'play_arrow'));
     }
     buttons.appendChild(secondaryButton('', () => toggleFavorite(), favorite ? 'favorite' : 'favorite_border', { tint: favorite ? 'var(--live)' : undefined }));
     if (d.plot || d.cast) {
-      buttons.appendChild(secondaryButton('Trama completa', () => textDialog(m.name, [
-        d.plot, d.genre ? `Genere: ${d.genre}` : null, d.director ? `Regia: ${d.director}` : null, d.cast ? `Cast: ${d.cast}` : null,
+      buttons.appendChild(secondaryButton(t('Trama completa'), () => textDialog(m.name, [
+        d.plot, d.genre ? `${t('Genere')}: ${d.genre}` : null, d.director ? `${t('Regia')}: ${d.director}` : null, d.cast ? `${t('Cast')}: ${d.cast}` : null,
       ]), 'notes'));
     }
     col.appendChild(buttons);
     // The page doesn't scroll: texts are cut so that everything ends above the bottom safe margin (the full
     // texts are in "Trama completa").
     if (d.plot) col.appendChild(h('div', { class: 't-body-l', style: 'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;width:92%;margin:8px 0 12px;color:rgba(245,247,250,0.9)' }, d.plot));
-    append(col, [metaLine('Genere', d.genre, 1), metaLine('Regia', d.director, 1), metaLine('Cast', d.cast, 2)]);
+    append(col, [metaLine(t('Genere'), d.genre, 1), metaLine(t('Regia'), d.director, 1), metaLine(t('Cast'), d.cast, 2)]);
     body.appendChild(hero.el);
     buttonsZone = new ElementsZone(buttons, { only: 'x' });
     buttonsZone.neighbors = { up: topBar.zone };
@@ -87,7 +88,7 @@ export function movieScreen(sourceId: number, id: string): Screen {
     const movie = await core.catalog.movie(sourceId, id).catch(() => null);
     if (!movie) {
       clear(body);
-      body.appendChild(emptyState('movie', 'Nessun film in questa categoria'));
+      body.appendChild(emptyState('movie', t('Nessun film in questa categoria')));
       scope.zones = [topBar.zone];
       scope.ensure();
       return;

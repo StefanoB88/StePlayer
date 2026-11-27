@@ -1,5 +1,6 @@
 // Samsung TV system integration required by the Seller Office QA checklist: screen saver off while a video plays,
 // clear message when the network goes away. Every call is guarded (no webapis in a desktop browser).
+import { t } from '../core/util/i18n.ts';
 import { h } from './dom.ts';
 
 interface AppCommon {
@@ -32,7 +33,7 @@ export function setScreenSaverAllowed(allowed: boolean): void {
 
 /** Persistent banner while the TV is offline (browser events + Samsung network listener). */
 export function watchNetwork(): void {
-  const banner = h('div', { class: 'net-banner hidden' }, 'Connessione assente: controlla la rete del televisore. StePlayer riprende da solo quando torna.');
+  const banner = h('div', { class: 'net-banner hidden' }, t('Connessione assente: controlla la rete del televisore. StePlayer riprende da solo quando torna.'));
   document.body.appendChild(banner);
   let offline = false;
   const set = (isOffline: boolean) => {

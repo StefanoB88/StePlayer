@@ -44,6 +44,9 @@ protocol PlayerEngine: AnyObject {
     var onStall: (() -> Void)? { get set }
     /// Playing / buffering state changed (lets the UI react before the next 1 s tick).
     var onStateChange: (() -> Void)? { get set }
+    /// The audio or subtitle tracks changed after `onReady` (MPEG-TS streams that show up later, a channel's
+    /// extra audio streams found in its segments): the lists and the automatic selection are done again.
+    var onTracksChanged: (() -> Void)? { get set }
 
     /// Applied on the next `load`.
     var bufferProfile: BufferProfile? { get set }
@@ -75,8 +78,54 @@ protocol PlayerEngine: AnyObject {
 
     func audioTracks() async -> [TrackOption]
     func subtitleTracks() async -> [TrackOption]
+    /// The stream carries this audio track but this engine can't play it (AVPlayer: the other audio streams
+    /// muxed in HLS segments, a codec it has no decoder for): the view model reopens the stream with VLC.
+    func needsOtherEngine(forAudio id: String) -> Bool
     func selectAudio(_ id: String)
     func selectSubtitle(_ id: String?)
+}
+
+/// The audio list as the player shows it: EVERY track the stream carries, named with the shared rules
+/// ("Italiano", "Inglese · 5.1", "Traccia 3"). Nothing is merged: two Italian tracks (5.1 and stereo, film and
+/// audio description, a track whose language tag is wrong) are two entries, told apart by their title or a number.
+enum TrackListing {
+    static func audio(_ infos: [TrackInfo], selectedId: String?) -> [TrackOption] {
+        var names = infos.enumerated().map { n, t in Tracks.shared.displayName(track: t, index: Int32(n)) }
+        for (name, indexes) in Dictionary(grouping: names.indices, by: { names[$0] }) where indexes.count > 1 {
+            // Same name twice: the track's own title tells them apart ("Italiano · Dolby 5.1"), a number otherwise.
+            var seen: [String: Int] = [:]
+            for i in indexes.sorted() {
+                let parts = name.lowercased().components(separatedBy: " · ")
+                let own = title(infos[i]).flatMap { parts.contains($0.lowercased()) ? nil : $0 } // not "Audio · Audio"
+                let base = own.map { "\(name) · \($0)" } ?? name
+                let n = seen[base.lowercased(), default: 0] + 1
+                seen[base.lowercased()] = n
+                names[i] = n == 1 ? base : "\(base) (\(n))"
+            }
+        }
+        return infos.enumerated().map { n, t in TrackOption(id: t.id, name: names[n], isSelected: t.id == selectedId) }
+    }
+
+    /// The track's own title when it says more than its language ("Dolby 5.1", not "Italiano" or "ITA").
+    private static func title(_ t: TrackInfo) -> String? {
+        guard let label = t.label?.trimmingCharacters(in: .whitespaces), !label.isEmpty,
+              !isLanguageName(label) else { return nil }
+        return label
+    }
+
+    /// "Italiano", "English", "ITA": a title that is just the name or the code of a language the shared rules know.
+    static func isLanguageName(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard t.count >= 3, let code = Tracks.shared.normalize(tag: t) else { return false }
+        return code.count == 2 // unknown three-letter words stay as they are ("aac"), known ones become "it"
+    }
+
+    /// The language a track is in: its tag, unless its title is the plain name of another language. Files muxed
+    /// without language tags come out as "eng" (Matroska's default) or "und" with titles like "Italiano" / "English".
+    static func language(tag: String?, title: String?) -> String? {
+        if let title, isLanguageName(title) { return title }
+        return tag
+    }
 }
 
 enum PlaybackURL {

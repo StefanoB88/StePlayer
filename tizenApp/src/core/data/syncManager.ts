@@ -16,6 +16,7 @@ import { isSuccess } from '../net/http.ts';
 import { NetworkErrors } from '../net/networkErrors.ts';
 import { CatalogIndexBuilder } from '../search/searchIndex.ts';
 import { logCore, Mutex } from '../util/emitter.ts';
+import { t } from '../util/i18n.ts';
 import { extensionOf, extractYear, normalizeForSearch, stableHash } from '../util/text.ts';
 import { nowMillis } from '../util/time.ts';
 import type { CategoryDto } from '../xtream/client.ts';
@@ -24,6 +25,7 @@ import type { Ctx } from './context.ts';
 import { BatchWriter, CATALOG_STORES, S, prefixRange } from './db.ts';
 import type { EpgRepository } from './epgRepository.ts';
 import type { CategoryRecord, ChannelRecord, EpisodeRecord, MovieRecord, SeriesRecord } from './records.ts';
+import { UNCATEGORIZED } from './records.ts';
 import type { SourceRepository } from './sourceRepository.ts';
 
 const DEFAULT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -90,7 +92,7 @@ export class SyncManager {
         }
         this.setState({ kind: 'done' });
       } catch (e) {
-        const message = e instanceof Error && e.message ? e.message : 'Sincronizzazione non riuscita';
+        const message = e instanceof Error && e.message ? e.message : t('Sincronizzazione non riuscita');
         this.setState({ kind: 'failed', message });
         throw e;
       }
@@ -169,7 +171,7 @@ export class SyncManager {
 
   private async syncXtream(source: Source): Promise<void> {
     const creds = await this.sources.xtreamCredentials(source);
-    if (!creds) throw new XtreamException('Username e password mancanti: modifica la lista e inseriscili.', 'INVALID_CREDENTIALS');
+    if (!creds) throw new XtreamException(t('Username e password mancanti: modifica la lista e inseriscili.'), 'INVALID_CREDENTIALS');
     const client = new XtreamClient(this.ctx.http, creds);
 
     this.setState({ kind: 'running', step: 'AUTHENTICATING', progress: 0.02 });
@@ -275,7 +277,7 @@ export class SyncManager {
 
   private async syncM3u(source: Source): Promise<void> {
     const url = await this.sources.m3uUrl(source);
-    if (url == null) throw new Error('URL della lista mancante');
+    if (url == null) throw new Error(t('URL della lista mancante'));
     this.setState({ kind: 'running', step: 'AUTHENTICATING', progress: 0.02 });
     let epgUrls: string[] = [];
 
@@ -362,7 +364,7 @@ class M3uSink {
 
   private categoryId(type: ContentType, group: string | null): string {
     const trimmed = group != null ? group.trim() : '';
-    const name = trimmed !== '' ? trimmed : 'Senza categoria';
+    const name = trimmed !== '' ? trimmed : UNCATEGORIZED; // stored as is (its hash is the category id), translated when read
     let map = this.categories.get(type);
     if (!map) { map = new Map(); this.categories.set(type, map); }
     const id = stableHash(name);

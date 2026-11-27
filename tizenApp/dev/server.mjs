@@ -15,43 +15,55 @@ const BIND = process.env.BIND || '127.0.0.1';
 const HOST = process.env.PUBLIC || `http://127.0.0.1:${port}`;
 const SCALE = Number(process.env.SCALE || 1);
 const REAL_ART = process.env.REAL_ART === '1';
-// NO_EXPIRY=1: no expiry date (store screenshots without the expiry notice).
+// CATALOG_LANG=en: catalogue names in English. NO_EXPIRY=1: no expiry date (store screenshots without the expiry notice).
 const NO_EXPIRY = process.env.NO_EXPIRY === '1';
 // PNG_ART=1: the same generated artwork as PNG (iOS and Android cannot decode SVG), rendered once with Chrome and cached.
 const PNG_ART = process.env.PNG_ART === '1';
 const ART_EXT = PNG_ART ? 'png' : 'svg';
 const MEDIA = join(root, 'dev/media/sample.mp4');
+// CATALOG_LANG=en: the invented catalogue in English (store screenshots for the English listing). Default: Italian.
+const EN = process.env.CATALOG_LANG === 'en';
+const L = (it, en) => (EN ? en : it);
 
 const CATS = [
-  { id: '1', name: 'Generalisti' }, { id: '2', name: 'Notizie' }, { id: '3', name: 'Sport' },
+  { id: '1', name: L('Generalisti', 'General') }, { id: '2', name: L('Notizie', 'News') }, { id: '3', name: 'Sport' },
 ];
 // Invented names only (store screenshots are taken from this catalogue): no real channel, film or series titles.
-const CHANNEL_NAMES = ['Zefiro', 'Ninfea', 'Lumen Uno', 'Corallo', 'Quarzo', 'Vespero', 'Brezza', 'Altamira',
-  'Notiziario Uno', 'Notiziario Due', 'Cronache Demo', 'Dispaccio', 'Stadio Demo', 'Pista Uno', 'Traguardo', 'Motore Zero'];
+const CHANNEL_NAMES = EN
+  ? ['Zephyr', 'Waterlily', 'Lumen One', 'Coral', 'Quartz', 'Vesper', 'Breeze', 'Altamira',
+    'Newsdesk One', 'Newsdesk Two', 'Demo Chronicle', 'Dispatch', 'Demo Stadium', 'Track One', 'Finish Line', 'Motor Zero']
+  : ['Zefiro', 'Ninfea', 'Lumen Uno', 'Corallo', 'Quarzo', 'Vespero', 'Brezza', 'Altamira',
+    'Notiziario Uno', 'Notiziario Due', 'Cronache Demo', 'Dispaccio', 'Stadio Demo', 'Pista Uno', 'Traguardo', 'Motore Zero'];
 // Invented places, combined into names for every item beyond the hand-written ones.
 const PLACES = ['Vetrano', 'Asterio', 'Lirea', 'Calvisella', 'Senara', 'Oriela', 'Valdibrina', 'Ferandi', 'Marzolano', 'Coralba',
   'Ostrena', 'Lisenna', 'Torbella', 'Quiriano', 'Saltena', 'Movena', 'Arcella', 'Pradello'];
 const CH_WORDS = ['Aurora', 'Sirio', 'Levante', 'Ponente', 'Ambra', 'Corvina', 'Lince', 'Ginepro', 'Opale', 'Rovere', 'Tamerice', 'Vela'];
-const MOVIE_PATTERNS = ['Le notti di %', 'Il ritorno a %', 'Una estate a %', 'Il segreto di %', 'Lettere da %', 'La strada per %'];
-const SERIES_PATTERNS = ['Le cronache di %', 'Misteri a %', 'La casa di %', 'Ritorno a %'];
+const MOVIE_PATTERNS = EN ? ['Nights in %', 'Return to %', 'A Summer in %', 'The Secret of %', 'Letters from %', 'The Road to %']
+  : ['Le notti di %', 'Il ritorno a %', 'Una estate a %', 'Il segreto di %', 'Lettere da %', 'La strada per %'];
+const SERIES_PATTERNS = EN ? ['The % Chronicles', 'Mysteries in %', 'The House of %', 'Back to %']
+  : ['Le cronache di %', 'Misteri a %', 'La casa di %', 'Ritorno a %'];
 const fill = (pattern, i) => pattern.replace('%', PLACES[i % PLACES.length]);
 const channels = Array.from({ length: 40 * SCALE }, (_, i) => ({
   id: String(100 + i), num: i + 1, name: i < CHANNEL_NAMES.length ? CHANNEL_NAMES[i] : `${CH_WORDS[i % CH_WORDS.length]} ${Math.floor(i / CH_WORDS.length) + 1}`,
   cat: CATS[i < 8 ? 0 : i < 12 ? 1 : i < 16 ? 2 : i % 3].id, epg: `ch${i + 1}.esempio`, archive: i % 4 === 0 ? 3 : 0,
 }));
-const MOVIE_TITLES = ['Le lanterne di Vetrano', 'Nebbia su Borgo Asterio', 'Il faro di Punta Lirea', 'Ottobre a Calvisella', 'La corsa di Elvira Mantis',
-  'Sale e vento a Oriela', 'Il cartografo di Senara', 'Notturno a Valdibrina', 'Le isole Ferandi', 'Il ponte di Marzolano', 'Estate a Coralba', 'I giardini di Ostrena'];
+const MOVIE_TITLES = EN
+  ? ['The Lanterns of Vetrano', 'Fog over Asterio', 'The Lirea Lighthouse', 'October in Calvisella', 'The Race of Elvira Mantis',
+    'Salt and Wind in Oriela', 'The Mapmaker of Senara', 'Nocturne in Valdibrina', 'The Ferandi Islands', 'The Marzolano Bridge', 'Summer in Coralba', 'The Gardens of Ostrena']
+  : ['Le lanterne di Vetrano', 'Nebbia su Borgo Asterio', 'Il faro di Punta Lirea', 'Ottobre a Calvisella', 'La corsa di Elvira Mantis',
+    'Sale e vento a Oriela', 'Il cartografo di Senara', 'Notturno a Valdibrina', 'Le isole Ferandi', 'Il ponte di Marzolano', 'Estate a Coralba', 'I giardini di Ostrena'];
 const movies = Array.from({ length: 36 * SCALE }, (_, i) => ({
   id: String(500 + i), name: i < MOVIE_TITLES.length ? MOVIE_TITLES[i] : fill(MOVIE_PATTERNS[i % MOVIE_PATTERNS.length], i * 7), cat: String(10 + (i % 3)),
   year: 2015 + (i % 10), rating: 5 + (i % 5), added: Math.floor(Date.now() / 1000) - i * 86400,
 }));
-const SERIES_TITLES = ['I giorni di Valmora', 'Oltre Cimarosso', 'La bottega di Ondina', 'Codice Azzurrite', 'Isola Terenzia', 'Le stagioni di Ferla'];
+const SERIES_TITLES = EN ? ['The Days of Valmora', 'Beyond Cimarosso', "Ondina's Workshop", 'Code Azurite', 'Terenzia Island', 'The Seasons of Ferla']
+  : ['I giorni di Valmora', 'Oltre Cimarosso', 'La bottega di Ondina', 'Codice Azzurrite', 'Isola Terenzia', 'Le stagioni di Ferla'];
 const series = Array.from({ length: 12 * SCALE }, (_, i) => ({
   id: String(800 + i), name: i < SERIES_TITLES.length ? SERIES_TITLES[i] : fill(SERIES_PATTERNS[i % SERIES_PATTERNS.length], i * 5 + 3), cat: String(20 + (i % 2)),
   year: 2018 + (i % 6), rating: 6 + (i % 4),
 }));
-const VOD_CATS = [{ id: '10', name: 'Avventura' }, { id: '11', name: 'Commedia' }, { id: '12', name: 'Drammatico' }];
-const SERIES_CATS = [{ id: '20', name: 'Gialli' }, { id: '21', name: 'Famiglia' }];
+const VOD_CATS = [{ id: '10', name: L('Avventura', 'Adventure') }, { id: '11', name: L('Commedia', 'Comedy') }, { id: '12', name: L('Drammatico', 'Drama') }];
+const SERIES_CATS = [{ id: '20', name: L('Gialli', 'Mystery') }, { id: '21', name: L('Famiglia', 'Family') }];
 
 const pngCache = new Map();
 let pngBrowser = null;
@@ -115,8 +127,11 @@ function xmltvTime(ms) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}00 +0000`;
 }
-const SHOWS = ['Buongiorno a tutti', 'Notiziario', 'Cucina facile', 'Documentario natura', 'Quiz della sera', 'Film del pomeriggio',
-  'Viaggi nel mondo', 'Musica live', 'Approfondimento', 'Telefilm', 'Meteo', 'Talk show'];
+const SHOWS = EN
+  ? ['Good Morning', 'News', 'Easy Cooking', 'Nature Documentary', 'Evening Quiz', 'Afternoon Movie',
+    'World Travel', 'Live Music', 'In Depth', 'TV Series', 'Weather', 'Talk Show']
+  : ['Buongiorno a tutti', 'Notiziario', 'Cucina facile', 'Documentario natura', 'Quiz della sera', 'Film del pomeriggio',
+    'Viaggi nel mondo', 'Musica live', 'Approfondimento', 'Telefilm', 'Meteo', 'Talk show'];
 function epg() {
   const hour = 3_600_000;
   const start = Math.floor(Date.now() / hour) * hour - 24 * hour;
@@ -128,7 +143,7 @@ function epg() {
     while (t < start + 72 * hour) {
       const len = (30 + ((k * 17) % 4) * 30) * 60_000;
       const title = SHOWS[k % SHOWS.length];
-      s += `<programme start="${xmltvTime(t)}" stop="${xmltvTime(t + len)}" channel="${c.epg}"><title>${title}</title><desc>Puntata di prova di ${title.toLowerCase()}.</desc></programme>\n`;
+      s += `<programme start="${xmltvTime(t)}" stop="${xmltvTime(t + len)}" channel="${c.epg}"><title>${title}</title><desc>${L(`Puntata di prova di ${title.toLowerCase()}.`, `Sample episode of ${title.toLowerCase()}.`)}</desc></programme>\n`;
       t += len; k++;
     }
   }
@@ -150,17 +165,17 @@ function xtream(q) {
     case 'get_series_categories': return SERIES_CATS.map((c) => ({ category_id: c.id, category_name: c.name, parent_id: 0 }));
     case 'get_live_streams': return channels.map((c, i) => ({ num: c.num, name: c.name, stream_type: 'live', stream_id: Number(c.id), stream_icon: logoUrl(i), epg_channel_id: c.epg, added: String(now), category_id: c.cat, tv_archive: c.archive ? 1 : 0, tv_archive_duration: c.archive }));
     case 'get_vod_streams': return movies.map((m, i) => ({ num: i + 1, name: m.name, stream_type: 'movie', stream_id: Number(m.id), stream_icon: posterUrl('m', i), rating: String(m.rating), rating_5based: m.rating / 2, added: String(m.added), category_id: m.cat, container_extension: 'mp4', year: String(m.year) }));
-    case 'get_series': return series.map((s, i) => ({ num: i + 1, name: s.name, series_id: Number(s.id), cover: posterUrl('s', i), plot: `Trama di prova della serie ${s.name}.`, genre: 'Drammatico', releaseDate: `${s.year}-01-01`, rating: String(s.rating), category_id: s.cat, last_modified: String(now - i * 3600) }));
+    case 'get_series': return series.map((s, i) => ({ num: i + 1, name: s.name, series_id: Number(s.id), cover: posterUrl('s', i), plot: L(`Trama di prova della serie ${s.name}.`, `Sample plot of the series ${s.name}.`), genre: L('Drammatico', 'Drama'), releaseDate: `${s.year}-01-01`, rating: String(s.rating), category_id: s.cat, last_modified: String(now - i * 3600) }));
     case 'get_vod_info': {
       const m = movies.find((x) => x.id === q.get('vod_id')) || movies[0];
       const i = movies.indexOf(m);
-      return { info: { name: m.name, plot: `Trama di prova del film ${m.name}. Una storia inventata per provare l'app.`, genre: 'Avventura', cast: 'Attore Uno, Attrice Due', director: 'Regista Tre', releasedate: `${m.year}-05-01`, duration_secs: 5400, backdrop_path: [backdropUrl('m', i)], rating: String(m.rating) }, movie_data: { stream_id: Number(m.id), name: m.name, container_extension: 'mp4' } };
+      return { info: { name: m.name, plot: L(`Trama di prova del film ${m.name}. Una storia inventata per provare l'app.`, `Sample plot of the movie ${m.name}. An invented story to try out the app.`), genre: L('Avventura', 'Adventure'), cast: L('Attore Uno, Attrice Due', 'Actor One, Actress Two'), director: L('Regista Tre', 'Director Three'), releasedate: `${m.year}-05-01`, duration_secs: 5400, backdrop_path: [backdropUrl('m', i)], rating: String(m.rating) }, movie_data: { stream_id: Number(m.id), name: m.name, container_extension: 'mp4' } };
     }
     case 'get_series_info': {
       const s = series.find((x) => x.id === q.get('series_id')) || series[0];
       const i = series.indexOf(s);
-      const ep = (season) => Array.from({ length: 6 }, (_, k) => ({ id: `${s.id}${season}${k + 1}`, episode_num: k + 1, title: `Episodio ${k + 1}`, container_extension: 'mp4', season, info: { plot: `Episodio di prova ${k + 1}.`, duration_secs: 2700, movie_image: backdropUrl('s', i) } }));
-      return { info: { name: s.name, cover: posterUrl('s', i), plot: `Trama di prova della serie ${s.name}.`, cast: 'Attore Uno', director: 'Regista Due', genre: 'Drammatico', backdrop_path: [backdropUrl('s', i)] }, seasons: [{ season_number: 1 }, { season_number: 2 }], episodes: { 1: ep(1), 2: ep(2) } };
+      const ep = (season) => Array.from({ length: 6 }, (_, k) => ({ id: `${s.id}${season}${k + 1}`, episode_num: k + 1, title: L(`Episodio ${k + 1}`, `Episode ${k + 1}`), container_extension: 'mp4', season, info: { plot: L(`Episodio di prova ${k + 1}.`, `Sample episode ${k + 1}.`), duration_secs: 2700, movie_image: backdropUrl('s', i) } }));
+      return { info: { name: s.name, cover: posterUrl('s', i), plot: L(`Trama di prova della serie ${s.name}.`, `Sample plot of the series ${s.name}.`), cast: L('Attore Uno', 'Actor One'), director: L('Regista Due', 'Director Two'), genre: L('Drammatico', 'Drama'), backdrop_path: [backdropUrl('s', i)] }, seasons: [{ season_number: 1 }, { season_number: 2 }], episodes: { 1: ep(1), 2: ep(2) } };
     }
     case 'get_short_epg': case 'get_simple_data_table': return { epg_listings: [] };
     default: return [];

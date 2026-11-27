@@ -3,22 +3,31 @@
 L'app per TV LG usa lo stesso codice dell'app Samsung (`tizenApp/`): la piattaforma viene riconosciuta all'avvio.
 - **Identificativo:** ID app `com.steplayer.app`, versione 1.0.0.
 - **Televisori supportati:** webOS 4.0 e successivi (TV del 2018 in poi).
+- **Lingue:** italiano se il televisore è impostato in italiano, inglese con ogni altra lingua. LG chiede l'inglese
+  per le app distribuite in più paesi. I testi inglesi sono in `tizenApp/src/i18n/en/`; `npm test` segnala ogni
+  testo dell'app senza traduzione.
 
 ## File
 | File | A cosa serve |
 | --- | --- |
 | `tizenApp/dist/webos-uhd/com.steplayer.app_1.0.0_all.ipk` | Pacchetto per le TV Ultra HD, grafica a 1920×1080 (`npm run package:webos`) |
 | `tizenApp/dist/webos-fhd/com.steplayer.app_1.0.0_all.ipk` | Pacchetto per le TV Full HD, grafica a 1280×720: stessa app, interfaccia ridotta a 2/3 |
+| `description.md` | Descrizioni per lo store in inglese (predefinita), italiano e russo, senza nomi di altre aziende |
 | `self-checklist.md` | Risultati della Self-Checklist 5.0, da copiare nel modello Excel di LG |
-| `ux-scenario.md` | Documento "UX scenario" richiesto dal Seller Lounge |
+| `ux-scenario.md`, `StePlayer-UX-Scenario.pdf` | Documento "UX scenario" richiesto dal Seller Lounge; il PDF si rigenera con `make-ux-pdf.py` (istruzioni in testa al file) |
 | `test-information.md` | Testo per il campo dei commenti per il QA |
-| `images/screenshot-1…5-1920x1080.jpg` | Screenshot per lo store, JPG 1920×1080 (170–275 KB): Home, Live, Guida TV, Film, Serie |
-| `images/icon-400x400.png` | Icona quadrata per lo store, PNG 400×400 |
+| `images/screenshot-1…5-1920x1080.jpg` | Screenshot per lo store in inglese, JPG 1920×1080 (170–290 KB): Home, Live, TV Guide, Movies, Series |
+| `images/icon-400x400.png` | Icona quadrata per lo store, PNG 400×400, sfondo a tinta unita |
 | `tizenApp/webos/icon.png` (80×80), `largeIcon.png` (130×130) | Icone dell'app, già incluse nel pacchetto |
 
 Gli screenshot vengono dalla build LG con il catalogo di prova: nomi e immagini inventati, nessun titolo o logo reale.
 Si rigenerano con `tizenApp/dev/lg-store-assets.mjs`; le istruzioni sono in testa al file. Icone e splash si
 rigenerano con `node scripts/brand/make-brand.mjs webos`.
+
+## Icona: regole di LG
+Lo sfondo dell'icona deve essere una tinta unita, senza sfumature né angoli trasparenti, e uguale al colore del
+riquadro nel launcher. Icone (`icon.png`, `largeIcon.png`, icona dello store) e splash usano `#0A0F26`, lo stesso
+valore di `iconColor` e `bgColor` in `tizenApp/webos/appinfo.json`. Se cambi il colore, cambialo in tutti e due i posti.
 
 ## Due pacchetti (UHD e FHD)
 Nel Seller Lounge, nella scheda File Upload, si caricano entrambi i pacchetti: quello a 1920×1080 vale per i modelli

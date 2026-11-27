@@ -1,5 +1,6 @@
 // Film / Serie (Android ui/vod/Grids.kt): category chips + poster grid (virtualised: up to 5,000 posters).
 // The search bar searches only this section: its results replace the grid.
+import { t } from '../../core/util/i18n.ts';
 import type { Category, ContentType, SmartSearchResults } from '../../core/api.ts';
 import { ALL_CATEGORY, FAVORITES_CATEGORY, RECENT_CATEGORY } from '../../core/api.ts';
 import { app } from '../app.ts';
@@ -28,8 +29,8 @@ export function vodTab(type: Extract<ContentType, 'MOVIE' | 'SERIES'>): Tab {
   let selected: string | null = null;
   let loadSeq = 0;
 
-  const search = sectionSearch(isSeries ? 'Cerca serie' : 'Cerca film', () => loadItems());
-  const top = h('div', { class: 'topbar' }, h('div', { class: 'title t-headline grow' }, isSeries ? 'Serie' : 'Film'), search.el);
+  const search = sectionSearch(isSeries ? t('Cerca serie') : t('Cerca film'), () => loadItems());
+  const top = h('div', { class: 'topbar' }, h('div', { class: 'title t-headline grow' }, isSeries ? t('Serie') : t('Film')), search.el);
   const topZone = new ElementsZone(top, { only: 'x' });
   const chipRow = h('div', { class: 'chips' });
   const chipTrack = makeTrack(chipRow, 'row-track');
@@ -72,9 +73,9 @@ export function vodTab(type: Extract<ContentType, 'MOVIE' | 'SERIES'>): Tab {
     let cats: Category[] = [];
     try { cats = await core.catalog.categories(sid, type); } catch { /* empty */ }
     chips = [
-      { id: RECENT_CATEGORY, label: 'Recenti' },
-      { id: FAVORITES_CATEGORY, label: 'Preferiti' },
-      { id: ALL_CATEGORY, label: 'Tutti' },
+      { id: RECENT_CATEGORY, label: t('Recenti') },
+      { id: FAVORITES_CATEGORY, label: t('Preferiti') },
+      { id: ALL_CATEGORY, label: t('Tutti') },
       ...cats.map((c) => ({ id: c.id, label: c.name })),
     ];
     if (!selected || !chips.some((c) => c.id === selected)) selected = chips[0].id;
@@ -97,7 +98,7 @@ export function vodTab(type: Extract<ContentType, 'MOVIE' | 'SERIES'>): Tab {
       if (q) {
         const r: SmartSearchResults = await core.search.search(sid, q);
         items = isSeries
-          ? r.series.map(({ series: s, matchedInPlot }) => ({ sourceId: s.sourceId, id: s.id, title: s.name, image: s.cover, subtitle: matchedInPlot ? 'nella trama' : s.year ? String(s.year) : null, rating: Format.rating(s.rating) }))
+          ? r.series.map(({ series: s, matchedInPlot }) => ({ sourceId: s.sourceId, id: s.id, title: s.name, image: s.cover, subtitle: matchedInPlot ? t('nella trama') : s.year ? String(s.year) : null, rating: Format.rating(s.rating) }))
           : r.movies.map(({ movie: m }) => ({ sourceId: m.sourceId, id: m.id, title: m.name, image: m.poster, subtitle: m.year ? String(m.year) : null, rating: Format.rating(m.rating) }));
       } else {
         items = isSeries
@@ -108,7 +109,7 @@ export function vodTab(type: Extract<ContentType, 'MOVIE' | 'SERIES'>): Tab {
     if (seq !== loadSeq) return;
     clear(host);
     if (!items.length && q) host.appendChild(emptyState('search', noResultsText(q)));
-    else if (!items.length) host.appendChild(emptyState(isSeries ? 'video_library' : 'movie', isSeries ? 'Nessuna serie in questa categoria' : 'Nessun film in questa categoria'));
+    else if (!items.length) host.appendChild(emptyState(isSeries ? 'video_library' : 'movie', isSeries ? t('Nessuna serie in questa categoria') : t('Nessun film in questa categoria')));
     else host.style.display = 'none';
     grid.setItems(items);
     shell()?.refreshZones();

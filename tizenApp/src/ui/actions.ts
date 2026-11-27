@@ -1,6 +1,7 @@
 // Navigation actions shared by every screen (Android ui/nav/AppActions + PlayerLauncher).
 import type { Channel, EpgProgram, Episode, Movie, Series, WatchProgress } from '../core/api.ts';
 import { ALL_CATEGORY } from '../core/api.ts';
+import { t } from '../core/util/i18n.ts';
 import { app } from './app.ts';
 import { movieScreen } from './screens/movie.ts';
 import { seriesScreen } from './screens/series.ts';
@@ -39,21 +40,21 @@ export const actions = {
       if (p.type === 'LIVE') {
         const ch = await core.catalog.channel(p.sourceId, p.itemId);
         if (ch) await actions.playChannel(ch, ch.categoryId);
-        else app().toast('Canale non trovato');
+        else app().toast(t('Canale non trovato'));
       } else if (p.type === 'MOVIE') {
         const m = await core.catalog.movie(p.sourceId, p.itemId);
         if (m) actions.playMovie(m, p.durationMs > 0 && p.positionMs / p.durationMs < 0.95 ? p.positionMs : 0);
-        else app().toast('Film non trovato');
+        else app().toast(t('Film non trovato'));
       } else if (p.type === 'EPISODE' && p.parentId) {
         const s = await core.catalog.seriesById(p.sourceId, p.parentId);
-        if (!s) { app().toast('Serie non trovata'); return; }
+        if (!s) { app().toast(t('Serie non trovata')); return; }
         const d = await core.catalog.seriesDetail(s);
         const ep = d.episodes.find((e) => e.id === p.itemId);
         if (ep) actions.playEpisode(d.series, ep, d.episodes, p.durationMs > 0 && p.positionMs / p.durationMs < 0.95 ? p.positionMs : 0);
-        else app().toast('Episodio non trovato');
+        else app().toast(t('Episodio non trovato'));
       }
     } catch {
-      app().toast('Impossibile aprire il contenuto');
+      app().toast(t('Impossibile aprire il contenuto'));
     }
   },
 };

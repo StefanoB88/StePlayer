@@ -3,6 +3,7 @@
 // "guide.xml.gz" alike. Decompression: native DecompressionStream when the engine has it
 // (Chromium 80+), else pako (Chromium 56 = Tizen 4.0).
 import { Inflate } from 'pako';
+import { t } from '../util/i18n.ts';
 
 export interface ChunkReader {
   read(): Promise<Uint8Array | null>;
@@ -88,7 +89,7 @@ async function gunzipPako(first: Uint8Array, reader: ChunkReader, onText: TextSi
     finished = true;
     if (status !== 0) {
       const strm = (inflate as unknown as { strm?: { msg?: string } }).strm;
-      failure = strm && strm.msg ? strm.msg : `errore ${status}`;
+      failure = strm && strm.msg ? strm.msg : t('errore {code}', { code: status });
     }
   };
   let chunk: Uint8Array | null = first;
@@ -96,12 +97,12 @@ async function gunzipPako(first: Uint8Array, reader: ChunkReader, onText: TextSi
     inflate.push(chunk, false);
     if (failure != null) {
       reader.cancel();
-      throw new Error(`Guida compressa non valida (${failure})`);
+      throw new Error(t('Guida compressa non valida ({detail})', { detail: failure }));
     }
     if (out.length > 0) {
       const texts = out;
       out = [];
-      for (const t of texts) await onText(t);
+      for (const text of texts) await onText(text);
     }
     if (finished) { reader.cancel(); break; } // end of the gzip member: like Kotlin, ignore the rest
     chunk = await reader.read();
@@ -138,7 +139,7 @@ async function gunzipNative(
       // A truncated file keeps what was decoded so far (like the Kotlin inflater); garbage fails.
       if (produced) break;
       const msg = e instanceof Error ? e.message : String(e);
-      throw new Error(`Guida compressa non valida (${msg})`);
+      throw new Error(t('Guida compressa non valida ({detail})', { detail: msg }));
     }
     if (r.done || !r.value) break;
     produced = true;

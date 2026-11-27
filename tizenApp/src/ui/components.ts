@@ -1,5 +1,6 @@
 // UI building blocks, 1:1 with the Android app's ui/components (sizes in px = dp x 2).
 import { sizedArtwork } from '../core/util/artworkUrl.ts';
+import { t } from '../core/util/i18n.ts';
 import { h, icon } from './dom.ts';
 import { ElementsZone, FocusScope } from './focus.ts';
 import { app, type Screen } from './app.ts';
@@ -191,7 +192,7 @@ export function optionsDialog(title: string, options: { label: string; checked: 
     row.addEventListener('click', () => { app().closeDialog(screen); onSelect(i); });
     list.appendChild(row);
   });
-  const cancel = h('div', { class: 'textbtn s104', 'data-focus': true }, 'Annulla');
+  const cancel = h('div', { class: 'textbtn s104', 'data-focus': true }, t('Annulla'));
   cancel.addEventListener('click', () => app().closeDialog(screen));
   const box = h('div', { class: 'dialog' }, h('div', { class: 'dtitle t-headline-s' }, title), list, h('div', { class: 'dactions' }, cancel));
   const screen = dialogScreen(box, (s) => {
@@ -210,7 +211,7 @@ export function menuDialog(title: string, items: string[], onSelect: (index: num
     row.addEventListener('click', () => { app().closeDialog(screen); onSelect(i); });
     list.appendChild(row);
   });
-  const cancel = h('div', { class: 'textbtn s104', 'data-focus': true }, 'Annulla');
+  const cancel = h('div', { class: 'textbtn s104', 'data-focus': true }, t('Annulla'));
   cancel.addEventListener('click', () => app().closeDialog(screen));
   const box = h('div', { class: 'dialog' }, h('div', { class: 'dtitle t-headline-s' }, title), list, h('div', { class: 'dactions' }, cancel));
   const screen = dialogScreen(box, (s) => {
@@ -220,7 +221,7 @@ export function menuDialog(title: string, items: string[], onSelect: (index: num
 }
 
 /** Confirmation with a primary action (Android AlertDialog). */
-export function confirmDialog(title: string, message: string, confirmLabel: string, onConfirm: () => void, cancelLabel = 'Annulla'): Screen {
+export function confirmDialog(title: string, message: string, confirmLabel: string, onConfirm: () => void, cancelLabel = t('Annulla')): Screen {
   const confirm = h('div', { class: 'btn s104', 'data-focus': true, 'data-default': true }, confirmLabel);
   const cancel = h('div', { class: 'btn secondary s104', 'data-focus': true }, cancelLabel);
   const actions = h('div', { class: 'dactions' }, cancel, confirm);
@@ -241,8 +242,8 @@ export function confirmDialog(title: string, message: string, confirmLabel: stri
  */
 export function textDialog(title: string, paragraphs: (string | null | undefined)[]): void {
   const body = h('div', { class: 'dbody textscroll t-body-l' });
-  paragraphs.filter((t): t is string => !!t && !!t.trim()).forEach((t) => body.appendChild(h('p', null, t)));
-  const close = h('div', { class: 'btn s104', 'data-focus': true, 'data-default': true }, 'Chiudi');
+  paragraphs.filter((p): p is string => !!p && !!p.trim()).forEach((p) => body.appendChild(h('p', null, p)));
+  const close = h('div', { class: 'btn s104', 'data-focus': true, 'data-default': true }, t('Chiudi'));
   close.addEventListener('click', () => app().closeDialog(screen));
   const box = h('div', { class: 'dialog wide' }, h('div', { class: 'dtitle t-headline-s' }, title), body, h('div', { class: 'dactions' }, close));
   const screen = dialogScreen(box, (sc) => { sc.add(new ElementsZone(box.querySelector('.dactions') as HTMLElement)); });
@@ -263,7 +264,7 @@ export function stepperDialog(title: string, value: number, step: number, format
   const set = (nv: number) => { v = nv; label.textContent = format(v); onChange(v); };
   minus.addEventListener('click', () => set(v - step));
   plus.addEventListener('click', () => set(v + step));
-  const reset = h('div', { class: 'textbtn s104', 'data-focus': true }, 'Azzera');
+  const reset = h('div', { class: 'textbtn s104', 'data-focus': true }, t('Azzera'));
   const ok = h('div', { class: 'textbtn s104', 'data-focus': true }, 'OK');
   reset.addEventListener('click', () => set(0));
   ok.addEventListener('click', () => app().closeDialog(screen));

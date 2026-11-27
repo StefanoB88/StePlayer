@@ -40,6 +40,14 @@ enum PlaybackErrorText {
         #endif
     }
 
+    /// The track lists as shown, and why a stream was reopened for its audio (never the URL).
+    static func note(_ message: String) {
+        log.info("\(message, privacy: .public)")
+        #if DEBUG
+        print("[playback] \(message)")
+        #endif
+    }
+
     static func record(_ code: String?, context: String) {
         guard let code else { return }
         log.error("\(context, privacy: .public): \(code, privacy: .public)")

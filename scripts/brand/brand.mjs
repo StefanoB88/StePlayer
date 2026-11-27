@@ -24,7 +24,12 @@ export const NAVY_BG = `background:${COLORS.navy};background-image:radial-gradie
  * Icon SVG at `size` px. `rounded`: transparent corners (Samsung, website); false = full square (iOS and Play
  * apply their own mask). `background: false` = facets only on transparency (tvOS front layer).
  */
-export function iconSvg(size, { rounded = false, background = true } = {}) {
+export function iconSvg(size, { rounded = false, background = true, solid = false } = {}) {
+  // `solid`: flat navy square, no gradient and no rounded corners (LG: the icon background must be one solid
+  // colour, identical to the launcher tile colour `iconColor` in appinfo.json).
+  if (background && solid) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100" fill="${COLORS.navy}"/>${facets()}</svg>`;
+  }
   const bg = background
     ? `<defs><radialGradient id="bg" cx=".3" cy=".2" r="1"><stop offset="0" stop-color="${COLORS.navyLight}"/><stop offset="1" stop-color="${COLORS.navy}"/></radialGradient></defs>
        <rect width="100" height="100" rx="${rounded ? 23 : 0}" fill="url(#bg)"/>`
@@ -35,8 +40,8 @@ export function iconSvg(size, { rounded = false, background = true } = {}) {
 export const FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif"; // single quotes: used inside style="…"
 
 /** Mark + "StePlayer" wordmark, centred, for banners and wide images. `h` = image height in px. */
-export function lockup(h, { markScale = 0.42, textScale = 0.2, gap = 0.07 } = {}) {
+export function lockup(h, { markScale = 0.42, textScale = 0.2, gap = 0.07, bareMark = false } = {}) {
   return `<div style="display:flex;align-items:center;justify-content:center;gap:${Math.round(h * gap)}px;width:100%;height:100%">
-    ${iconSvg(Math.round(h * markScale), { rounded: true })}
+    ${bareMark ? iconSvg(Math.round(h * markScale), { background: false }) : iconSvg(Math.round(h * markScale), { rounded: true })}
     <div style="font:800 ${Math.round(h * textScale)}px/1 ${FONT};letter-spacing:-0.02em;color:${COLORS.text}">StePlayer</div></div>`;
 }

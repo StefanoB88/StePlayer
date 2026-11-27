@@ -39,6 +39,16 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     var onReady: (() -> Void)?
     var onStall: (() -> Void)?
     var onStateChange: (() -> Void)?
+    var onTracksChanged: (() -> Void)?
+    /// False when VLC already failed on this stream: tracks only VLC could play are then left out of the list.
+    var listsUnplayableAudio = true
+    /// The stream being played (headers and container for the muxed-audio probe).
+    private var stream: PlayableStream?
+    /// The channel's audio streams found inside its HLS segments (empty: none looked for, or a single one).
+    private var muxedAudio: [TrackInfo] = []
+    private var muxedTask: Task<Void, Never>?
+    /// Ids of the listed audio tracks AVPlayer can't play (refreshed with every listing).
+    private var unplayableAudio = Set<String>()
     var bufferProfile: BufferProfile?
     var subtitleStyle: SubtitleStyle? {
         // Changed from the player's subtitle menu: restyle the current item live.
@@ -91,6 +101,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         hasFailed = false
         failedReported = false
         didPlay = false
+        self.stream = stream
         guard let url = PlaybackURL.make(stream.url) else {
             report(EngineFailure(message: "Indirizzo dello stream non valido"))
             return
@@ -194,6 +205,8 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
                 player.seek(to: CMTime(seconds: pendingStart, preferredTimescale: 600))
                 pendingStart = 0
             }
+            enableSingleAudioTrack(item)
+            findMuxedAudio(item)
             onReady?()
         case .failed:
             report(failure(for: item, error: item.error as NSError?))
@@ -304,6 +317,10 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         if scrubbing { scrubbing = false; scrubGeneration += 1; scrubSeeking = false; scrubTarget = nil }
         checksTask?.cancel()
         checksTask = nil
+        muxedTask?.cancel()
+        muxedTask = nil
+        muxedAudio = []
+        unplayableAudio = []
         player.pause()
         statusObservation?.invalidate()
         statusObservation = nil
@@ -365,13 +382,79 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
 
     // MARK: Tracks
 
-    func trackInfos() async -> (audio: [TrackInfo], subtitles: [TrackInfo]) {
-        func infos(_ group: AVMediaSelectionGroup?, _ options: [AVMediaSelectionOption]) -> [TrackInfo] {
-            options.enumerated().map { i, o in Self.info(i, o, group) }
+    /// Where the audio list comes from. AVFoundation only offers a choice (a media selection group) when the
+    /// stream is authored for it: HLS audio renditions, or file tracks that share an alternate group.
+    private enum AudioSource {
+        /// Media selection options: ids are the option's position ("0", "1", ...).
+        case selection(AVMediaSelectionGroup, [AVMediaSelectionOption])
+        /// A file whose audio tracks are not alternatives of each other (AVPlayer would play them all at once):
+        /// one is enabled at a time. Ids are "track:<track id>".
+        case fileTracks([AVPlayerItemTrack])
+        /// Audio streams muxed in the HLS segments (`MuxedAudioProbe`): AVPlayer plays the first, VLC any. Ids are "pid:<pid>".
+        case muxed([TrackInfo])
+        case none
+    }
+
+    private static let trackPrefix = "track:"
+
+    private func audioSource() async -> AudioSource {
+        guard let item = player.currentItem else { return .none }
+        let selection = await options(for: .audible)
+        if let (group, options) = selection, options.count > 1 { return .selection(group, options) }
+        let tracks = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        if tracks.count > 1 { return .fileTracks(tracks) }
+        if listsUnplayableAudio, muxedAudio.count > 1 { return .muxed(muxedAudio) }
+        if let (group, options) = selection, !options.isEmpty { return .selection(group, options) }
+        return .none
+    }
+
+    /// Audio tracks in the shared form, the id of the one in use, and the ones this engine can't play itself.
+    private func audioState() async -> (infos: [TrackInfo], selectedId: String?) {
+        guard let item = player.currentItem else { return ([], nil) }
+        var unplayable = Set<String>()
+        defer { unplayableAudio = unplayable }
+        switch await audioSource() {
+        case let .selection(group, options):
+            let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+            var infos: [TrackInfo] = []
+            for (i, o) in options.enumerated() {
+                infos.append(await Self.info(i, o, group))
+                if !o.isPlayable { unplayable.insert(String(i)) }
+            }
+            return (infos, options.firstIndex { $0 == selected }.map(String.init))
+        case let .fileTracks(tracks):
+            var infos: [TrackInfo] = []
+            var selectedId: String?
+            for (n, t) in tracks.enumerated() {
+                guard let track = t.assetTrack else { continue }
+                let id = Self.trackPrefix + String(track.trackID)
+                let metadata = (try? await track.load(.metadata)) ?? []
+                let title = await Self.title(in: metadata)
+                var tag = try? await track.load(.extendedLanguageTag)
+                if tag == nil { tag = try? await track.load(.languageCode) }
+                let channels = ((try? await track.load(.formatDescriptions)) ?? []).first?.audioStreamBasicDescription?.mChannelsPerFrame ?? 0
+                infos.append(TrackInfo(id: id, language: TrackListing.language(tag: tag, title: title), label: title,
+                                       channelCount: Int32(channels), isDefault: n == 0, isForced: false))
+                if (try? await track.load(.isPlayable)) == false { unplayable.insert(id) }
+                if t.isEnabled, selectedId == nil { selectedId = id }
+            }
+            return (infos, selectedId)
+        case let .muxed(tracks):
+            // AVPlayer plays the first one; the others need VLC.
+            tracks.dropFirst().forEach { unplayable.insert($0.id) }
+            return (tracks, tracks.first?.id)
+        case .none:
+            return ([], nil)
         }
-        let audio = await options(for: .audible)
-        let subs = await options(for: .legible)
-        return (infos(audio?.0, audio?.1 ?? []), infos(subs?.0, subs?.1 ?? []))
+    }
+
+    func trackInfos() async -> (audio: [TrackInfo], subtitles: [TrackInfo]) {
+        let audio = await audioState().infos
+        var subs: [TrackInfo] = []
+        if let (group, options) = await options(for: .legible) {
+            for (i, o) in options.enumerated() { subs.append(await Self.info(i, o, group)) }
+        }
+        return (audio, subs)
     }
 
     private func options(for characteristic: AVMediaCharacteristic) async -> (AVMediaSelectionGroup, [AVMediaSelectionOption])? {
@@ -380,21 +463,43 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         return (group, group.options)
     }
 
+    private static func title(in metadata: [AVMetadataItem]) async -> String? {
+        for m in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierTitle) {
+            if let t = (try? await m.load(.stringValue))?.trimmingCharacters(in: .whitespaces), !t.isEmpty { return t }
+        }
+        return nil
+    }
+
     /// Shared description of a media option; accessibility characteristics feed the "non udenti" / audiodescrizione variants.
-    private static func info(_ i: Int, _ o: AVMediaSelectionOption, _ group: AVMediaSelectionGroup?) -> TrackInfo {
-        var label = o.displayName
-        if o.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) || o.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility) { label += " SDH" }
+    /// The label is the option's own title (the track's name, HLS `NAME`), not AVFoundation's display name: that one
+    /// is the language in the device's language ("Lingua sconosciuta" for every track without a tag).
+    private static func info(_ i: Int, _ o: AVMediaSelectionOption, _ group: AVMediaSelectionGroup?) async -> TrackInfo {
+        let name = await title(in: o.commonMetadata)
+        var label = name ?? ""
+        if name == nil, o.mediaType == .closedCaption {
+            label = "CC" // the captions inside the video stream: no title, no language
+        } else if o.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) || o.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility) {
+            label += " SDH"
+        }
         if o.hasMediaCharacteristic(.describesVideoForAccessibility) { label += " audio description" }
-        return TrackInfo(id: String(i), language: o.extendedLanguageTag ?? o.locale?.identifier, label: label,
+        label = label.trimmingCharacters(in: .whitespaces)
+        let tag = o.extendedLanguageTag ?? o.locale?.identifier
+        return TrackInfo(id: String(i), language: TrackListing.language(tag: tag, title: name), label: label.isEmpty ? nil : label,
                          channelCount: 0, isDefault: o == group?.defaultOption,
                          isForced: o.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
     }
 
+    func audioTracks() async -> [TrackOption] {
+        let (infos, selectedId) = await audioState()
+        return TrackListing.audio(infos, selectedId: selectedId)
+    }
+
     /// One entry per language (shared rules: the track in use, then the default, stays), named the same way on every platform.
-    private func list(_ characteristic: AVMediaCharacteristic) async -> [TrackOption] {
-        guard let (group, options) = await options(for: characteristic), let item = player.currentItem else { return [] }
+    func subtitleTracks() async -> [TrackOption] {
+        guard let (group, options) = await options(for: .legible), let item = player.currentItem else { return [] }
         let selected = item.currentMediaSelection.selectedMediaOption(in: group)
-        let infos = options.enumerated().map { i, o in Self.info(i, o, group) }
+        var infos: [TrackInfo] = []
+        for (i, o) in options.enumerated() { infos.append(await Self.info(i, o, group)) }
         let selectedId = options.firstIndex { $0 == selected }.map(String.init)
         let kept = Tracks.shared.distinct(tracks: infos, selectedId: selectedId)
         return kept.enumerated().map { n, t in
@@ -402,14 +507,51 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         }
     }
 
-    func audioTracks() async -> [TrackOption] { await list(.audible) }
-
-    func subtitleTracks() async -> [TrackOption] { await list(.legible) }
+    func needsOtherEngine(forAudio id: String) -> Bool { unplayableAudio.contains(id) }
 
     func selectAudio(_ id: String) {
+        if id.hasPrefix(Self.trackPrefix) {
+            guard let item = player.currentItem, let trackID = Int32(id.dropFirst(Self.trackPrefix.count)) else { return }
+            let tracks = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+            guard tracks.contains(where: { $0.assetTrack?.trackID == trackID }) else { return }
+            tracks.forEach { $0.isEnabled = $0.assetTrack?.trackID == trackID }
+            return
+        }
+        guard !id.hasPrefix(MuxedAudioProbe.idPrefix) else { return } // not ours to play: see `needsOtherEngine`
         Task {
             guard let (group, options) = await options(for: .audible), let i = Int(id), i < options.count else { return }
             player.currentItem?.select(options[i], in: group)
+        }
+    }
+
+    /// A file whose audio tracks aren't alternatives of each other has them all enabled: AVPlayer mixes every
+    /// language together. Keep one (the first it can decode) until the automatic selection picks the right one.
+    private func enableSingleAudioTrack(_ item: AVPlayerItem) {
+        let enabled = item.tracks.filter { $0.assetTrack?.mediaType == .audio && $0.isEnabled }
+        guard enabled.count > 1 else { return }
+        let keep = enabled.first { $0.assetTrack?.isPlayable == true } ?? enabled[0]
+        enabled.forEach { $0.isEnabled = $0 === keep }
+    }
+
+    /// HLS without audio renditions: look inside a segment for the channel's other audio streams (see `MuxedAudioProbe`).
+    private func findMuxedAudio(_ item: AVPlayerItem) {
+        muxedTask?.cancel()
+        guard VLCSupport.isAvailable, listsUnplayableAudio, let stream,
+              let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL else { return }
+        let ext = url.pathExtension.lowercased()
+        let container = stream.container?.lowercased()
+        guard container == "m3u8" || ext == "m3u8" || (container == nil && ext.isEmpty) else { return }
+        if let known = MuxedAudioProbe.cached(url.absoluteString) {
+            muxedAudio = known
+            return
+        }
+        muxedTask = Task { @MainActor [weak self] in
+            // With audio renditions (or several file tracks) AVPlayer already offers the choice.
+            if let options = try? await item.asset.loadMediaSelectionGroup(for: .audible)?.options, options.count > 1 { return }
+            let found = await MuxedAudioProbe.tracks(url: url, headers: stream.headers)
+            guard let self, !Task.isCancelled, self.player.currentItem === item, found.count > 1 else { return }
+            self.muxedAudio = found
+            self.onTracksChanged?()
         }
     }
 

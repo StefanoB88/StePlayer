@@ -1,7 +1,8 @@
 // Samsung AVPlay engine (hardware decoding: HLS, MPEG-TS, MP4, MKV, AVI...). The video plane sits behind the
 // web page: the player screen makes the page transparent (body.video-mode).
 import type { BufferProfile, PlayableStream } from '../../core/api.ts';
-import type { EngineCallbacks, EngineTrack, PlayerEngine } from './engine.ts';
+import { t } from '../../core/util/i18n.ts';
+import { statLine, type EngineCallbacks, type EngineTrack, type PlayerEngine } from './engine.ts';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Av = any;
@@ -164,20 +165,20 @@ export class AvPlayEngine implements PlayerEngine {
   }
 
   stats(): string[] {
-    const lines: string[] = ['Motore       AVPlay (Samsung)'];
+    const lines: string[] = [statLine(t('Motore'), 'AVPlay (Samsung)')];
     try {
       const cur = av().getCurrentStreamInfo() || [];
       for (const s of cur) {
         let x: any = {};
         try { x = JSON.parse(s.extra_info || '{}'); } catch { /* none */ }
         if (s.type === 'VIDEO') {
-          lines.push(`Risoluzione  ${x.Width || '?'}×${x.Height || '?'}${x.framerate ? ` @ ${x.framerate} fps` : ''}`);
-          lines.push(`Video        ${x.fourCC || '?'}${x.Bit_rate ? `  ${Math.round(Number(x.Bit_rate) / 1000)} kbps` : ''}`);
+          lines.push(statLine(t('Risoluzione'), `${x.Width || '?'}×${x.Height || '?'}${x.framerate ? ` @ ${x.framerate} fps` : ''}`));
+          lines.push(statLine(t('Video'), `${x.fourCC || '?'}${x.Bit_rate ? `  ${Math.round(Number(x.Bit_rate) / 1000)} kbps` : ''}`));
         } else if (s.type === 'AUDIO') {
-          lines.push(`Audio        ${x.fourCC || '?'}${x.channels ? `  ${x.channels} ch` : ''}`);
+          lines.push(statLine(t('Audio'), `${x.fourCC || '?'}${x.channels ? `  ${x.channels} ch` : ''}`));
         }
       }
-      lines.push(`Stato        ${av().getState()}`);
+      lines.push(statLine(t('Stato'), String(av().getState())));
     } catch { /* unavailable */ }
     return lines;
   }

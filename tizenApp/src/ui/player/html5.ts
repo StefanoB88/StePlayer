@@ -2,7 +2,8 @@
 // browsers during development. Audio tracks and subtitles use the standard audioTracks / textTracks lists when the
 // TV exposes them; subtitles are drawn by the player screen, like with AVPlay.
 import type { BufferProfile, PlayableStream } from '../../core/api.ts';
-import type { EngineCallbacks, EngineTrack, PlayerEngine } from './engine.ts';
+import { t } from '../../core/util/i18n.ts';
+import { statLine, type EngineCallbacks, type EngineTrack, type PlayerEngine } from './engine.ts';
 import { isWebOS } from '../platform.ts';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -165,12 +166,12 @@ export class Html5Engine implements PlayerEngine {
 
   stats(): string[] {
     const v = this.video;
-    const lines = [`Motore       ${isWebOS ? 'webOS (lettore di sistema)' : 'HTML5 (sviluppo)'}`];
-    if (v.videoWidth) lines.push(`Risoluzione  ${v.videoWidth}×${v.videoHeight}`);
+    const lines = [statLine(t('Motore'), isWebOS ? t('webOS (lettore di sistema)') : t('HTML5 (sviluppo)'))];
+    if (v.videoWidth) lines.push(statLine(t('Risoluzione'), `${v.videoWidth}×${v.videoHeight}`));
     const b = v.buffered;
-    if (b && b.length) lines.push(`Buffer       ${Math.max(0, b.end(b.length - 1) - v.currentTime).toFixed(1)} s`);
+    if (b && b.length) lines.push(statLine(t('Buffer'), `${Math.max(0, b.end(b.length - 1) - v.currentTime).toFixed(1)} s`));
     const q = (v as any).getVideoPlaybackQuality ? (v as any).getVideoPlaybackQuality() : null;
-    if (q && q.totalVideoFrames) lines.push(`Fotogrammi   ${q.droppedVideoFrames || 0} persi su ${q.totalVideoFrames}`);
+    if (q && q.totalVideoFrames) lines.push(statLine(t('Fotogrammi'), t('{dropped} persi su {total}', { dropped: q.droppedVideoFrames || 0, total: q.totalVideoFrames })));
     return lines;
   }
 

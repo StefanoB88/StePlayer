@@ -1,79 +1,88 @@
 // Port of playback/Tracks.kt.
 import type { PlayerSettings, TrackInfo } from '../api.ts';
+import { t } from '../util/i18n.ts';
 
 export type TrackRole = 'MAIN' | 'SDH' | 'COMMENTARY' | 'DESCRIPTION';
 
-/** ISO 639-1 code → Italian name; every alias (ISO 639-2/B/T, English, Italian, native) → code. */
-const NAMES = new Map<string, string>();
+/**
+ * A language name, written `(t) => t('Italiano')`: called with the translation function it gives the name to show
+ * (Italian or English), called with `italian` it gives the Italian name itself, which is also an alias to recognise
+ * in the streams whatever the app language.
+ */
+type Name = (t: (italianName: string) => string) => string;
+const italian = (italianName: string): string => italianName;
+
+/** ISO 639-1 code → name; every alias (ISO 639-2/B/T, English, Italian, native) → code. */
+const NAMES = new Map<string, Name>();
 const ALIASES = new Map<string, string>();
-function add(code: string, name: string, ...aliases: string[]): void {
+function add(code: string, name: Name, ...aliases: string[]): void {
   NAMES.set(code, name);
   ALIASES.set(code, code);
-  ALIASES.set(name.toLowerCase(), code);
+  ALIASES.set(name(italian).toLowerCase(), code);
   for (const a of aliases) ALIASES.set(a, code);
 }
-add('it', 'Italiano', 'ita', 'italian');
-add('en', 'Inglese', 'eng', 'english');
-add('es', 'Spagnolo', 'spa', 'spanish', 'espanol', 'español', 'castellano', 'castilian');
-add('fr', 'Francese', 'fra', 'fre', 'french', 'francais', 'français');
-add('de', 'Tedesco', 'deu', 'ger', 'german', 'deutsch');
-add('pt', 'Portoghese', 'por', 'portuguese', 'portugues', 'português');
-add('ru', 'Russo', 'rus', 'russian', 'русский');
-add('ar', 'Arabo', 'ara', 'arabic', 'العربية');
-add('tr', 'Turco', 'tur', 'turkish', 'türkçe', 'turkce');
-add('pl', 'Polacco', 'pol', 'polish', 'polski');
-add('ro', 'Rumeno', 'ron', 'rum', 'romanian', 'română', 'romana');
-add('sq', 'Albanese', 'sqi', 'alb', 'albanian', 'shqip');
-add('nl', 'Olandese', 'nld', 'dut', 'dutch', 'nederlands', 'flemish');
-add('el', 'Greco', 'ell', 'gre', 'greek', 'ελληνικά');
-add('zh', 'Cinese', 'zho', 'chi', 'chinese', 'mandarin', 'cantonese', '中文');
-add('ja', 'Giapponese', 'jpn', 'japanese', '日本語');
-add('ko', 'Coreano', 'kor', 'korean', '한국어');
-add('hi', 'Hindi', 'hin');
-add('uk', 'Ucraino', 'ukr', 'ukrainian', 'українська');
-add('sv', 'Svedese', 'swe', 'swedish', 'svenska');
-add('no', 'Norvegese', 'nor', 'nob', 'nno', 'nb', 'nn', 'norwegian', 'norsk');
-add('da', 'Danese', 'dan', 'danish', 'dansk');
-add('fi', 'Finlandese', 'fin', 'finnish', 'suomi');
-add('cs', 'Ceco', 'ces', 'cze', 'czech', 'čeština', 'cestina');
-add('sk', 'Slovacco', 'slk', 'slo', 'slovak', 'slovenčina');
-add('sl', 'Sloveno', 'slv', 'slovenian', 'slovene', 'slovenščina');
-add('hr', 'Croato', 'hrv', 'croatian', 'hrvatski');
-add('sr', 'Serbo', 'srp', 'serbian', 'srpski', 'српски');
-add('bs', 'Bosniaco', 'bos', 'bosnian', 'bosanski');
-add('mk', 'Macedone', 'mkd', 'mac', 'macedonian');
-add('bg', 'Bulgaro', 'bul', 'bulgarian', 'български');
-add('hu', 'Ungherese', 'hun', 'hungarian', 'magyar');
-add('he', 'Ebraico', 'heb', 'hebrew', 'iw', 'עברית');
-add('fa', 'Persiano', 'fas', 'per', 'persian', 'farsi');
-add('ur', 'Urdu', 'urd');
-add('bn', 'Bengalese', 'ben', 'bengali', 'bangla');
-add('ta', 'Tamil', 'tam');
-add('te', 'Telugu', 'tel');
-add('pa', 'Punjabi', 'pan');
-add('th', 'Thailandese', 'tha', 'thai');
-add('vi', 'Vietnamita', 'vie', 'vietnamese');
-add('id', 'Indonesiano', 'ind', 'indonesian', 'bahasa');
-add('ms', 'Malese', 'msa', 'may', 'malay');
-add('tl', 'Filippino', 'tgl', 'fil', 'filipino', 'tagalog');
-add('ca', 'Catalano', 'cat', 'catalan', 'català');
-add('eu', 'Basco', 'eus', 'baq', 'basque', 'euskara');
-add('gl', 'Galiziano', 'glg', 'galician');
-add('et', 'Estone', 'est', 'estonian');
-add('lv', 'Lettone', 'lav', 'latvian');
-add('lt', 'Lituano', 'lit', 'lithuanian');
-add('is', 'Islandese', 'isl', 'ice', 'icelandic');
-add('ga', 'Irlandese', 'gle', 'irish');
-add('cy', 'Gallese', 'cym', 'wel', 'welsh');
-add('hy', 'Armeno', 'hye', 'arm', 'armenian');
-add('ka', 'Georgiano', 'kat', 'geo', 'georgian');
-add('az', 'Azero', 'aze', 'azerbaijani');
-add('kk', 'Kazako', 'kaz', 'kazakh');
-add('ku', 'Curdo', 'kur', 'kurdish');
-add('so', 'Somalo', 'som', 'somali');
-add('sw', 'Swahili', 'swa', 'swahili');
-add('am', 'Amarico', 'amh', 'amharic');
-add('la', 'Latino', 'lat', 'latin');
+add('it', (t) => t('Italiano'), 'ita', 'italian');
+add('en', (t) => t('Inglese'), 'eng', 'english');
+add('es', (t) => t('Spagnolo'), 'spa', 'spanish', 'espanol', 'español', 'castellano', 'castilian');
+add('fr', (t) => t('Francese'), 'fra', 'fre', 'french', 'francais', 'français');
+add('de', (t) => t('Tedesco'), 'deu', 'ger', 'german', 'deutsch');
+add('pt', (t) => t('Portoghese'), 'por', 'portuguese', 'portugues', 'português');
+add('ru', (t) => t('Russo'), 'rus', 'russian', 'русский');
+add('ar', (t) => t('Arabo'), 'ara', 'arabic', 'العربية');
+add('tr', (t) => t('Turco'), 'tur', 'turkish', 'türkçe', 'turkce');
+add('pl', (t) => t('Polacco'), 'pol', 'polish', 'polski');
+add('ro', (t) => t('Rumeno'), 'ron', 'rum', 'romanian', 'română', 'romana');
+add('sq', (t) => t('Albanese'), 'sqi', 'alb', 'albanian', 'shqip');
+add('nl', (t) => t('Olandese'), 'nld', 'dut', 'dutch', 'nederlands', 'flemish');
+add('el', (t) => t('Greco'), 'ell', 'gre', 'greek', 'ελληνικά');
+add('zh', (t) => t('Cinese'), 'zho', 'chi', 'chinese', 'mandarin', 'cantonese', '中文');
+add('ja', (t) => t('Giapponese'), 'jpn', 'japanese', '日本語');
+add('ko', (t) => t('Coreano'), 'kor', 'korean', '한국어');
+add('hi', (t) => t('Hindi'), 'hin');
+add('uk', (t) => t('Ucraino'), 'ukr', 'ukrainian', 'українська');
+add('sv', (t) => t('Svedese'), 'swe', 'swedish', 'svenska');
+add('no', (t) => t('Norvegese'), 'nor', 'nob', 'nno', 'nb', 'nn', 'norwegian', 'norsk');
+add('da', (t) => t('Danese'), 'dan', 'danish', 'dansk');
+add('fi', (t) => t('Finlandese'), 'fin', 'finnish', 'suomi');
+add('cs', (t) => t('Ceco'), 'ces', 'cze', 'czech', 'čeština', 'cestina');
+add('sk', (t) => t('Slovacco'), 'slk', 'slo', 'slovak', 'slovenčina');
+add('sl', (t) => t('Sloveno'), 'slv', 'slovenian', 'slovene', 'slovenščina');
+add('hr', (t) => t('Croato'), 'hrv', 'croatian', 'hrvatski');
+add('sr', (t) => t('Serbo'), 'srp', 'serbian', 'srpski', 'српски');
+add('bs', (t) => t('Bosniaco'), 'bos', 'bosnian', 'bosanski');
+add('mk', (t) => t('Macedone'), 'mkd', 'mac', 'macedonian');
+add('bg', (t) => t('Bulgaro'), 'bul', 'bulgarian', 'български');
+add('hu', (t) => t('Ungherese'), 'hun', 'hungarian', 'magyar');
+add('he', (t) => t('Ebraico'), 'heb', 'hebrew', 'iw', 'עברית');
+add('fa', (t) => t('Persiano'), 'fas', 'per', 'persian', 'farsi');
+add('ur', (t) => t('Urdu'), 'urd');
+add('bn', (t) => t('Bengalese'), 'ben', 'bengali', 'bangla');
+add('ta', (t) => t('Tamil'), 'tam');
+add('te', (t) => t('Telugu'), 'tel');
+add('pa', (t) => t('Punjabi'), 'pan');
+add('th', (t) => t('Thailandese'), 'tha', 'thai');
+add('vi', (t) => t('Vietnamita'), 'vie', 'vietnamese');
+add('id', (t) => t('Indonesiano'), 'ind', 'indonesian', 'bahasa');
+add('ms', (t) => t('Malese'), 'msa', 'may', 'malay');
+add('tl', (t) => t('Filippino'), 'tgl', 'fil', 'filipino', 'tagalog');
+add('ca', (t) => t('Catalano'), 'cat', 'catalan', 'català');
+add('eu', (t) => t('Basco'), 'eus', 'baq', 'basque', 'euskara');
+add('gl', (t) => t('Galiziano'), 'glg', 'galician');
+add('et', (t) => t('Estone'), 'est', 'estonian');
+add('lv', (t) => t('Lettone'), 'lav', 'latvian');
+add('lt', (t) => t('Lituano'), 'lit', 'lithuanian');
+add('is', (t) => t('Islandese'), 'isl', 'ice', 'icelandic');
+add('ga', (t) => t('Irlandese'), 'gle', 'irish');
+add('cy', (t) => t('Gallese'), 'cym', 'wel', 'welsh');
+add('hy', (t) => t('Armeno'), 'hye', 'arm', 'armenian');
+add('ka', (t) => t('Georgiano'), 'kat', 'geo', 'georgian');
+add('az', (t) => t('Azero'), 'aze', 'azerbaijani');
+add('kk', (t) => t('Kazako'), 'kaz', 'kazakh');
+add('ku', (t) => t('Curdo'), 'kur', 'kurdish');
+add('so', (t) => t('Somalo'), 'som', 'somali');
+add('sw', (t) => t('Swahili'), 'swa', 'swahili');
+add('am', (t) => t('Amarico'), 'amh', 'amharic');
+add('la', (t) => t('Latino'), 'lat', 'latin');
 
 const ROLE_WORDS: [TrackRole, string[]][] = [
   ['SDH', ['sdh', 'cc', 'non udenti', 'hearing', 'hoh', 'audiolesi']],
@@ -121,21 +130,22 @@ export const Tracks = {
     return 'MAIN';
   },
 
-  /** "Italiano · 5.1", "Inglese · non udenti", "Inglese · forzati", "Traccia 2". */
+  /** "Italiano · 5.1", "Inglese · non udenti", "Inglese · forzati", "Traccia 2" (in English: "Italian · 5.1", "English · SDH"…). */
   displayName(track: TrackInfo, index: number): string {
     const code = Tracks.languageOf(track);
-    const lang = code != null ? (NAMES.get(code) ?? code.toUpperCase()) : null;
-    const base = lang ?? (track.label != null && track.label.trim() !== '' ? track.label.trim() : `Traccia ${index + 1}`);
+    const name = code != null ? NAMES.get(code) : undefined;
+    const lang = code != null ? (name ? name(t) : code.toUpperCase()) : null;
+    const base = lang ?? (track.label != null && track.label.trim() !== '' ? track.label.trim() : t('Traccia {n}', { n: index + 1 }));
     const extra: string[] = [];
     if (track.channelCount === 6) extra.push('5.1');
     else if (track.channelCount === 8) extra.push('7.1');
     else if (track.channelCount === 2) extra.push('Stereo');
     else if (track.channelCount === 1) extra.push('Mono');
     const role = Tracks.roleOf(track);
-    if (role === 'SDH') extra.push('non udenti');
-    else if (role === 'COMMENTARY') extra.push('commento');
-    else if (role === 'DESCRIPTION') extra.push('audiodescrizione');
-    if (track.isForced) extra.push('forzati');
+    if (role === 'SDH') extra.push(t('non udenti'));
+    else if (role === 'COMMENTARY') extra.push(t('commento'));
+    else if (role === 'DESCRIPTION') extra.push(t('audiodescrizione'));
+    if (track.isForced) extra.push(t('forzati'));
     return extra.length === 0 ? base : `${base} · ${extra.join(' · ')}`;
   },
 

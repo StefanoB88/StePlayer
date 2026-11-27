@@ -3,6 +3,7 @@ import type { AccountInfo, EpgProgram } from '../api.ts';
 import type { Http, HttpResponse } from '../net/http.ts';
 import { isSuccess, readText } from '../net/http.ts';
 import { NetworkErrors } from '../net/networkErrors.ts';
+import { t } from '../util/i18n.ts';
 import { parseSqlDateTime } from '../util/time.ts';
 import type { Json } from './flex.ts';
 import { field, flexBool, flexDouble, flexInt, flexLong, flexString, isObject } from './flex.ts';
@@ -39,7 +40,7 @@ export const XtreamAuthErrors = {
     return t === '' || t === '[]' || t === '{}' || t === 'null' || t === '0';
   },
 
-  refused(): XtreamException { return new XtreamException('Username o password non validi.', 'INVALID_CREDENTIALS'); },
+  refused(): XtreamException { return new XtreamException(t('Username o password non validi.'), 'INVALID_CREDENTIALS'); },
 };
 
 /** The first few KB of an error response (enough for a message), never the whole body. */
@@ -136,13 +137,13 @@ function decodeElement<T>(bytes: Uint8Array, length: number, decoder: DtoDecoder
 
 function invalidData(action: string): XtreamException {
   return new XtreamException(
-    `Il server ha inviato dati non validi (${action}). Riprova più tardi; se succede sempre, contatta il provider.`, 'PARSE');
+    t('Il server ha inviato dati non validi ({action}). Riprova più tardi; se succede sempre, contatta il provider.', { action }), 'PARSE');
 }
 
 /** The login answer isn't JSON from an Xtream panel: typically a web page at the wrong address/port. */
 function notXtream(): XtreamException {
   return new XtreamException(
-    'Il server ha risposto, ma non come un server compatibile (API Xtream). Controlla indirizzo e porta.', 'PARSE');
+    t('Il server ha risposto, ma non come un server compatibile (API Xtream). Controlla indirizzo e porta.'), 'PARSE');
 }
 
 // ---------------------------------------------------------------- client
@@ -253,7 +254,7 @@ export class XtreamClient {
     if (!isObject(user) || (has(user, 'auth') && !flexBool(user.auth))) throw XtreamAuthErrors.refused();
     const status = flexString(user.status);
     if (status != null && status.toLowerCase() === 'expired') {
-      throw new XtreamException("L'abbonamento risulta scaduto. Rinnovalo presso il provider.", 'ACCOUNT_EXPIRED');
+      throw new XtreamException(t("L'abbonamento risulta scaduto. Rinnovalo presso il provider."), 'ACCOUNT_EXPIRED');
     }
     const server = field(dto, 'server_info');
     const offset = computeServerOffset(flexString(field(server, 'time_now')), flexLong(field(server, 'timestamp_now')));

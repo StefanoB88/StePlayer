@@ -2,6 +2,7 @@
 // While the sync runs every remote key is swallowed (Back included) and nothing behind can get the
 // focus; on failure it shows the precise message with "Riprova" / "Chiudi". Background syncs
 // (syncIfStale) never use it.
+import { t } from '../../core/util/i18n.ts';
 import type { SyncState } from '../../core/api.ts';
 import { app, type Screen } from '../app.ts';
 import { clear, h, icon } from '../dom.ts';
@@ -43,7 +44,7 @@ export function syncDialog(sourceId: number, successToast: string): Promise<bool
       clear(body);
       clear(actions);
       actions.style.display = 'none'; // no buttons while running: nothing to focus
-      title.textContent = 'Aggiornamento della lista';
+      title.textContent = t('Aggiornamento della lista');
       const label = h('div', { class: 't-body-l c2' }, STEP_LABEL.AUTHENTICATING);
       const bar = progressBar(0.02);
       bar.style.flex = '1 1 auto';
@@ -63,12 +64,12 @@ export function syncDialog(sourceId: number, successToast: string): Promise<bool
       clear(body);
       clear(actions);
       actions.style.display = '';
-      title.textContent = 'Aggiornamento non riuscito';
+      title.textContent = t('Aggiornamento non riuscito');
       body.append(h('div', { class: 'row', style: 'align-items:flex-start' },
         h('span', { style: 'color:var(--live);margin-right:24px;flex:0 0 auto' }, icon('error_outline', 56)),
         h('div', { class: 't-body-l c2' }, errorMessage(e))));
-      const close = secondaryButton('Chiudi', () => finish(false));
-      const retry = primaryButton('Riprova', () => start());
+      const close = secondaryButton(t('Chiudi'), () => finish(false));
+      const retry = primaryButton(t('Riprova'), () => start());
       retry.setAttribute('data-default', '');
       actions.append(close, retry);
       scope.ensure(); // "Riprova" (data-default): the previous buttons are gone

@@ -22,20 +22,20 @@ Every item must end as Pass or N/A. Fill in "Fail" only if the TV test fails, an
 | 6 | Correct text | Pass | Emulated | Long titles end with an ellipsis. Long descriptions open in a scrollable dialog with a scroll bar. |
 | 7 | Mouse over / focus | Pass | Emulated | Idle, focused (orange ring and scale) and selected (filled) states are distinct. Pointer hover and remote focus use the same style. |
 | 8 | Flickering | Pass | TV | No flicker when opening or playing content. |
-| 9 | Full size | Pass | TV | 16:9 video fills the screen. "Formato" offers Adatta / Riempi / Zoom. |
+| 9 | Full size | Pass | TV | 16:9 video fills the screen. "Aspect ratio" offers Fit / Fill / Zoom. |
 | 10 | UI button | Pass | Emulated | Every button works as described in the UX scenario. |
 | 11 | BACK button | Pass | Emulated | Optional on webOS. The on-screen back arrow (player, detail pages) does the same as the remote BACK key. |
-| 12 | EXIT button | N/A | — | No EXIT UI button. Refusing the terms ("Non accetto") leaves the app to the launcher. |
+| 12 | EXIT button | N/A | — | No EXIT UI button. Refusing the terms ("I do not accept") leaves the app to the launcher. |
 | 13 | LockUp / LatchUp | Pass | TV | — |
 | 14 | Abnormal end | Pass | TV | Network loss shows a banner and playback retries automatically. Check on wired and Wi-Fi, with static and DHCP addresses. |
 | 15 | Keyboard | Pass | TV | Text fields open the LG virtual keyboard (standard `<input>`), including upper/lower case and cursor keys. |
 | 16 | Keyboard | Pass | TV | The typed text, including `\`, `/`, `:` and `.`, is used as entered (list URLs). |
 | 17 | Keyboard | Pass | TV | Voice input of the LG keyboard writes into the field. |
-| 18 | Terms | Pass | Emulated | First launch shows the terms. "Ho capito e accetto" (enabled after the confirmation tick) continues; "Non accetto" leaves the app. |
+| 18 | Terms | Pass | Emulated | First launch shows the terms. "I understand and accept" (enabled after the confirmation tick) continues; "I do not accept" leaves the app. |
 | 19 | Sign Up | N/A | — | No membership. |
-| 20 | Sign In | N/A | — | No StePlayer account. The optional "Accesso al server" stores the address of the user's own server, like an M3U list URL. Every feature can be tested with the M3U list. |
+| 20 | Sign In | N/A | — | No StePlayer account. The optional "Server login" stores the address of the user's own server, like an M3U list URL. Every feature can be tested with the M3U list. |
 | 21 | Sign Out | N/A | — | See 20. |
-| 22 | Search | Pass | Emulated | "Cerca" searches channels, films and series. A word with no match shows an empty-result message. |
+| 22 | Search | Pass | Emulated | "Search" searches channels, movies and series. A word with no match shows an empty-result message. |
 | 23 | Adult authentication | N/A | — | The app provides no content and no adult category. |
 | 24 | Payment | N/A | — | No in-app purchases. |
 | 25 | Payment | N/A | — | No in-app purchases. |
@@ -54,15 +54,15 @@ Every item must end as Pass or N/A. Fill in "Fail" only if the TV test fails, an
 | 38 | EXIT key | Pass | TV | System behaviour: the app closes and Live TV appears. |
 | 39 | LIVE key | Pass | TV | System behaviour. |
 | 40 | Other key | Pass | Emulated | Number keys type a channel number in the live player. Unused keys are ignored. |
-| 41 | Change language | N/A | — | Italian only, no language setting. |
+| 41 | Change language | Pass | TV | The app follows the TV menu language: Italian when the TV is set to Italian, English for every other language. When the language changes while the app is running, the app restarts in the new language. |
 | 42 | Sound | N/A | — | No background music or sound effects (only the audio of the played video). |
 | 43 | Play contents | Pass | TV | The TV's media pipeline plays HLS (adaptive) and MP4 from the test list. Check at 512 kbps to 17.5 Mbps and on IPv6. |
-| 44 | Full / Original screen | Pass | TV | Player → "Formato": Adatta (original ratio), Riempi (full screen), Zoom. |
+| 44 | Full / Original screen | Pass | TV | Player → "Aspect ratio": Fit (original ratio), Fill (full screen), Zoom. |
 | 45 | Playback control | Pass | Emulated, TV | Play/pause, −10/+10 s, seek bar (arrows, or pointer click on the bar), ◀◀/▶▶ ±30 s, ■ closes the player. Pointer and keys behave the same. |
 | 46 | Replay | Pass | TV | After a film ends it can be played again from its page. |
 | 47 | Real time | Pass | TV | Live HLS channels of the test list. |
 | 48 | Subtitles | Pass | TV | Subtitle tracks exposed by the stream can be chosen. Size, colour and background are applied. |
-| 49 | Play resume | Pass | Emulated | The film page offers "Riprendi da …" after a partial viewing. |
+| 49 | Play resume | Pass | Emulated | The film page offers "Resume from …" after a partial viewing. |
 | 50 | Contents resolution | Pass | TV | SD, HD and FHD; UHD where the TV supports it. |
 | 51 | Contents codec | Pass | TV | Codecs of the TV's media pipeline (H.264, HEVC, AAC, AC-3…). |
 | 52 | Contents DRM | N/A | — | No DRM or paid content. |

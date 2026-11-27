@@ -1,36 +1,36 @@
 # StePlayer — UX Scenario (LG webOS TV)
 
 StePlayer is a neutral media player for the user's own M3U/M3U8 lists and personal media server. It ships with no
-channels or content. UI language: Italian. Resolution: 1920×1080. Supported remotes: Magic Remote (pointer, wheel,
+channels or content. UI language: English, or Italian when the TV menu language is Italian (labels below: English). Resolution: 1920×1080. Supported remotes: Magic Remote (pointer, wheel,
 OK, keys) and the general remote.
 
 ## 1. Screen flow
 
 ```
-Launch ─► Splash ─► [first launch] Terms ──"Non accetto"──► leaves the app (launcher)
+Launch ─► Splash ─► [first launch] Terms ──"I do not accept"──► leaves the app (launcher)
                                │
-                               └─"Ho capito e accetto"─► Add list ─► Sync dialog ─► Home
+                               └─"I understand and accept"─► Add list ─► Sync dialog ─► Home
 [later launches] ───────────────────────────────────────────────────────────────► Home
 
-Home (side rail: Cerca · Home · Live · Film · Serie · Impostazioni)
+Home (side rail: Search · Home · Live · Movies · Series · Settings)
  ├─ Live ─► channel list + programme guide ─► Player (live)
- ├─ Film ─► poster grid ─► Film page ─► Player (film)
- ├─ Serie ─► poster grid ─► Series page (seasons, episodes) ─► Player (episode)
- ├─ Cerca ─► results (channels, films, series)
- └─ Impostazioni ─► lists, playback, subtitles, legal notes
+ ├─ Movies ─► poster grid ─► Movie page ─► Player (movie)
+ ├─ Series ─► poster grid ─► Series page (seasons, episodes) ─► Player (episode)
+ ├─ Search ─► results (channels, films, series)
+ └─ Settings ─► lists, playback, subtitles, legal notes
 ```
 
 ## 2. Screens
 
 | Screen | Content | Main actions |
 | --- | --- | --- |
-| Terms | The three legal points, privacy note, confirmation tick | Tick → "Ho capito e accetto" (continue); "Non accetto" (leave the app) |
-| Add list | "Usa il telefono" (code from the StePlayer phone app, same Wi-Fi) or "Inserisci con il telecomando": "Lista M3U" (name, list URL, optional guide URL) or "Accesso al server" | Text fields open the LG virtual keyboard; "Salva e connetti" |
-| Sync dialog | Progress of the list download | Waits; on error shows the cause, with "Riprova" and "Chiudi" |
-| Home | Featured item, rows of recent films, series, favourite channels | OK opens; "Aggiorna" refreshes the list |
+| Terms | The three legal points, privacy note, confirmation tick | Tick → "I understand and accept" (continue); "I do not accept" (leave the app) |
+| Add list | "Use your phone" (code from the StePlayer phone app, same Wi-Fi) or "Enter with the remote": "M3U playlist" (name, playlist URL, optional guide URL) or "Server login" | Text fields open the LG virtual keyboard; "Save and connect" |
+| Sync dialog | Progress of the list download | Waits; on error shows the cause, with "Retry" and "Close" |
+| Home | Featured item, rows of recent films, series, favourite channels | OK opens; "Refresh" refreshes the list |
 | Live | Categories, channel list with current programme, guide | OK plays; red key or long OK = favourite |
-| Film / Serie | Category chips and poster grid | OK opens the page |
-| Film / Series page | Plot (full text in a scrollable dialog), "Guarda ora" / "Riprendi da …", favourite, episodes | OK plays |
+| Movies / Series | Category chips and poster grid | OK opens the page |
+| Movie / Series page | Plot (full text in a scrollable dialog), "Watch now" / "Resume from …", favourite, episodes | OK plays |
 | Player | Video full screen; controls appear on any key or pointer movement and hide after 4 s | See section 3 |
 | Search | On-screen keyboard field, results by type | OK opens a result |
 | Settings | Lists (add, edit, delete), playback buffer, subtitle style, legal notes | — |

@@ -1,13 +1,15 @@
 # LG Seller Lounge — Comments for QA
 
-StePlayer is a neutral media player. It ships with no channels or content. To test:
+StePlayer is a neutral media player. It ships with no channels or content. The app follows the TV menu language:
+Italian when the TV is set to Italian, English for every other language. The labels below are the English ones.
+To test:
 
-1. Launch the app, tick the confirmation and select "Ho capito e accetto". "Non accetto" leaves the app.
-2. Choose "Inserisci con il telecomando" → "Lista M3U" and type this URL in "URL lista". The list contains only
+1. Launch the app, tick the confirmation and select "I understand and accept". "I do not accept" leaves the app.
+2. Choose "Enter with the remote" → "M3U playlist" and type this URL in "Playlist URL". The list contains only
    Blender Foundation films under Creative Commons licenses:
    https://stefanob88.github.io/steplayerwebsite/demo.m3u
-   Alternatively, "Usa il telefono" receives the list from the StePlayer phone app on the same Wi-Fi.
-3. Select "Salva e connetti", then open "Live" (HLS streams) or "Film" (MP4) and play an item.
+   Alternatively, "Use your phone" receives the list from the StePlayer phone app on the same Wi-Fi.
+3. Select "Save and connect", then open "Live" (HLS streams) or "Movies" (MP4) and play an item.
 
 Keys and pointer:
 - BACK goes back one level; on Home it returns to the launcher.
@@ -15,7 +17,7 @@ Keys and pointer:
 - A long OK press or the red key adds a favourite channel.
 - The Magic Remote pointer, OK and wheel work on every screen.
 
-No login is needed to test. The optional "Accesso al server" is only for the user's own server, and every feature
+No login is needed to test. The optional "Server login" is only for the user's own server, and every feature
 can be tested with the demo M3U list.
 
 There is no adult content, no payment and no DRM. Network errors are shown on screen and playback retries

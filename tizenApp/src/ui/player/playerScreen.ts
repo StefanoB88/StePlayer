@@ -6,6 +6,7 @@ import type {
   StallWatchdog, SubtitleStyle, TrackInfo, ChannelZapper,
 } from '../../core/api.ts';
 import { ALL_CATEGORY } from '../../core/api.ts';
+import { t } from '../../core/util/i18n.ts';
 import { app, type Screen } from '../app.ts';
 import { h, icon, clear, setText } from '../dom.ts';
 import { ElementsZone, FocusScope, VirtualList, type Dir, type Zone } from '../focus.ts';
@@ -13,7 +14,7 @@ import { artImage, liveBadge, menuDialog, optionsDialog, primaryButton, progress
 import { Format } from '../format.ts';
 import type { KeyPress } from '../keys.ts';
 import { prefs } from '../prefs.ts';
-import { avplay, type EngineFailure, type PlayerEngine } from './engine.ts';
+import { avplay, statLine, type EngineFailure, type PlayerEngine } from './engine.ts';
 import { AvPlayEngine } from './avplay.ts';
 import { Html5Engine } from './html5.ts';
 import { WatchSessionTimer, type SessionState } from './watchSession.ts';
@@ -26,13 +27,13 @@ export type PlayRequest =
   | { kind: 'movie'; movie: Movie; startMs: number }
   | { kind: 'episode'; series: Series; episode: Episode; episodes: Episode[]; startMs: number };
 
-const ASPECTS = ['Adatta', 'Riempi', 'Zoom'];
-
+/** Index = the engine's aspect mode (0 fit, 1 fill, 2 zoom). */
+const ASPECTS = [t('Adatta'), t('Riempi'), t('Zoom')];
 
 // Subtitle style choices in the player (same values as Impostazioni → Sottotitoli).
 const SUB_SCALES = [0.75, 1, 1.25, 1.5, 2];
-const SUB_COLORS: [string, SubtitleStyle['color']][] = [['Bianco', 'WHITE'], ['Giallo', 'YELLOW']];
-const SUB_BACKGROUNDS: [string, SubtitleStyle['background']][] = [['Nessuno', 'NONE'], ['Semitrasparente', 'SEMI_TRANSPARENT'], ['Pieno', 'OPAQUE']];
+const SUB_COLORS: [string, SubtitleStyle['color']][] = [[t('Bianco'), 'WHITE'], [t('Giallo'), 'YELLOW']];
+const SUB_BACKGROUNDS: [string, SubtitleStyle['background']][] = [[t('Nessuno'), 'NONE'], [t('Semitrasparente'), 'SEMI_TRANSPARENT'], [t('Pieno'), 'OPAQUE']];
 
 export function playerScreen(initial: PlayRequest): Screen {
   const core = app().core;
@@ -184,7 +185,7 @@ export function playerScreen(initial: PlayRequest): Screen {
       if (token !== startToken) return;
       starting = false;
       engine.stop();
-      fail({ kind: 'UNKNOWN', title: 'Impossibile riprodurre il contenuto', message: errText(e), retryable: true });
+      fail({ kind: 'UNKNOWN', title: t('Impossibile riprodurre il contenuto'), message: errText(e), retryable: true });
     }
   }
 
@@ -240,7 +241,7 @@ export function playerScreen(initial: PlayRequest): Screen {
 
   function onBuffering(b: boolean): void {
     if (b && !starting && advisor && advisor.onStall(Date.now())) {
-      showNotice('Buffer aumentato per ridurre i blocchi');
+      showNotice(t('Buffer aumentato per ridurre i blocchi'));
     }
     setBuffering(b);
   }
@@ -374,31 +375,31 @@ export function playerScreen(initial: PlayRequest): Screen {
       b.addEventListener('click', () => { onClick(); armHide(); });
       return b;
     };
-    const back = icn('arrow_back', 'Indietro', () => close(), 'back');
-    const t = h('div', { class: 'col grow', style: 'margin-left:16px;min-width:0' },
+    const back = icn('arrow_back', t('Indietro'), () => close(), 'back');
+    const titles = h('div', { class: 'col grow', style: 'margin-left:16px;min-width:0' },
       h('div', { class: 't-title-l ellipsis', style: 'color:#fff' }, title()),
       subtitle() ? h('div', { class: 't-body-m ellipsis', style: 'color:rgba(255,255,255,0.75)' }, subtitle() || '') : null);
-    const top = h('div', { class: 'row p-top' }, back, t);
-    if (isLive() && zapper && zapper.lastChannel) top.appendChild(icn('history', 'Ultimo canale', () => lastChannel(), 'last'));
-    if (isLive() && req.kind === 'live' && req.list.length > 1) top.appendChild(icn('list', 'Canali', () => openDrawer(), 'list'));
-    if (distinctTracks(engine.audioTracks(), engine.selectedAudio).length > 1) top.appendChild(icn('audiotrack', 'Audio', () => audioDialog(), 'audio'));
+    const top = h('div', { class: 'row p-top' }, back, titles);
+    if (isLive() && zapper && zapper.lastChannel) top.appendChild(icn('history', t('Ultimo canale'), () => lastChannel(), 'last'));
+    if (isLive() && req.kind === 'live' && req.list.length > 1) top.appendChild(icn('list', t('Canali'), () => openDrawer(), 'list'));
+    if (distinctTracks(engine.audioTracks(), engine.selectedAudio).length > 1) top.appendChild(icn('audiotrack', t('Audio'), () => audioDialog(), 'audio'));
     // Always visible: style and track choice even when the stream has no subtitles (or they load late).
-    top.appendChild(icn('closed_caption', 'Sottotitoli', () => textDialog(), 'text'));
-    top.appendChild(icn('aspect_ratio', 'Formato', () => aspectDialog(), 'aspect'));
-    top.appendChild(icn('tune', 'Opzioni', () => menu(), 'menu'));
+    top.appendChild(icn('closed_caption', t('Sottotitoli'), () => textDialog(), 'text'));
+    top.appendChild(icn('aspect_ratio', t('Formato'), () => aspectDialog(), 'aspect'));
+    top.appendChild(icn('tune', t('Opzioni'), () => menu(), 'menu'));
 
     playBtn = h('div', { class: 'iconbtn s110', 'data-focus': true, 'data-default': true, style: 'width:152px;height:152px;color:#fff;background:rgba(255,255,255,0.16)' });
     playBtn.addEventListener('click', () => { if (!buffering) togglePlay(); armHide(); });
     const center = h('div', { class: 'row p-transport' });
-    if (canSeek()) center.appendChild(seekBtn('replay_10', 'Indietro 10 secondi', -10_000));
+    if (canSeek()) center.appendChild(seekBtn('replay_10', t('Indietro 10 secondi'), -10_000));
     center.appendChild(playBtn);
-    if (canSeek()) center.appendChild(seekBtn('forward_10', 'Avanti 10 secondi', 10_000));
+    if (canSeek()) center.appendChild(seekBtn('forward_10', t('Avanti 10 secondi'), 10_000));
     renderCenter();
 
     const bottom = h('div', { class: 'p-bottom' });
     if (isLive()) {
       const line = h('div', { class: 'row' }, liveBadge(),
-        h('div', { class: 't-title-m ellipsis grow', style: 'color:#fff;margin-left:20px' }, nowProg ? nowProg.title : 'Nessuna informazione sul programma'),
+        h('div', { class: 't-title-m ellipsis grow', style: 'color:#fff;margin-left:20px' }, nowProg ? nowProg.title : t('Nessuna informazione sul programma')),
         nowProg ? h('div', { class: 't-label-l', style: 'color:rgba(255,255,255,0.7)' }, `${Format.clock(nowProg.startAt)} – ${Format.clock(nowProg.endAt)}`) : null);
       bottom.appendChild(line);
       if (nowProg) {
@@ -406,7 +407,7 @@ export function playerScreen(initial: PlayRequest): Screen {
         liveBar.style.marginTop = '20px';
         bottom.appendChild(liveBar);
       }
-      if (nextProg) bottom.appendChild(h('div', { class: 't-body-m ellipsis', style: 'margin-top:16px;color:rgba(255,255,255,0.7)' }, `Dopo: ${Format.clock(nextProg.startAt)}  ${nextProg.title}`));
+      if (nextProg) bottom.appendChild(h('div', { class: 't-body-m ellipsis', style: 'margin-top:16px;color:rgba(255,255,255,0.7)' }, t('Dopo: {time}  {title}', { time: Format.clock(nextProg.startAt), title: nextProg.title })));
       seekZone = null;
     } else {
       seekFill = h('div', { class: 'p-seek-fill' });
@@ -559,28 +560,28 @@ export function playerScreen(initial: PlayRequest): Screen {
   function audioDialog(): void {
     const sel = engine.selectedAudio;
     const tracks = distinctTracks(engine.audioTracks(), sel);
-    optionsDialog('Audio', tracks.map((t, i) => ({ label: core.tracks.displayName(asInfo(t), i), checked: t.index === sel })), (i) => engine.selectAudio(tracks[i].index));
+    optionsDialog(t('Audio'), tracks.map((tr, i) => ({ label: core.tracks.displayName(asInfo(tr), i), checked: tr.index === sel })), (i) => engine.selectAudio(tracks[i].index));
   }
   /** Subtitles menu: track (when the stream has some) and style, applied live and saved as the default. */
   function textDialog(): void {
     const sel = engine.selectedText;
     const tracks = distinctTracks(engine.textTracks(), sel);
     const st = settings ? settings.subtitleStyle : null;
-    const current = tracks.find((t) => t.index === sel);
+    const current = tracks.find((tr) => tr.index === sel);
     const entries: [string, () => void][] = [
       tracks.length
-        ? [`Lingua sottotitoli: ${current ? core.tracks.displayName(asInfo(current), tracks.indexOf(current)) : 'Disattivati'}`, () => trackDialog()]
-        : ['Nessun sottotitolo in questo contenuto', () => textDialog()],
-      [`Dimensione: ${Math.round((st ? st.scale : 1) * 100)}%`, () => choiceDialog('Dimensione', SUB_SCALES.map((v) => [`${Math.round(v * 100)}%`, v] as [string, number]), st ? st.scale : 1, (v) => setStyle({ scale: v }))],
-      [`Colore: ${SUB_COLORS.find((c) => c[1] === (st ? st.color : 'WHITE'))![0]}`, () => choiceDialog('Colore', SUB_COLORS, st ? st.color : 'WHITE', (v) => setStyle({ color: v }))],
-      [`Sfondo del testo: ${SUB_BACKGROUNDS.find((b) => b[1] === (st ? st.background : 'NONE'))![0]}`, () => choiceDialog('Sfondo del testo', SUB_BACKGROUNDS, st ? st.background : 'NONE', (v) => setStyle({ background: v }))],
+        ? [t('Lingua sottotitoli: {name}', { name: current ? core.tracks.displayName(asInfo(current), tracks.indexOf(current)) : t('Disattivati') }), () => trackDialog()]
+        : [t('Nessun sottotitolo in questo contenuto'), () => textDialog()],
+      [t('Dimensione: {value}', { value: `${Math.round((st ? st.scale : 1) * 100)}%` }), () => choiceDialog(t('Dimensione'), SUB_SCALES.map((v) => [`${Math.round(v * 100)}%`, v] as [string, number]), st ? st.scale : 1, (v) => setStyle({ scale: v }))],
+      [t('Colore: {value}', { value: SUB_COLORS.find((c) => c[1] === (st ? st.color : 'WHITE'))![0] }), () => choiceDialog(t('Colore'), SUB_COLORS, st ? st.color : 'WHITE', (v) => setStyle({ color: v }))],
+      [t('Sfondo del testo: {value}', { value: SUB_BACKGROUNDS.find((b) => b[1] === (st ? st.background : 'NONE'))![0] }), () => choiceDialog(t('Sfondo del testo'), SUB_BACKGROUNDS, st ? st.background : 'NONE', (v) => setStyle({ background: v }))],
     ];
-    menuDialog('Sottotitoli', entries.map((e) => e[0]), (i) => entries[i][1]());
+    menuDialog(t('Sottotitoli'), entries.map((e) => e[0]), (i) => entries[i][1]());
   }
   function trackDialog(): void {
     const sel = engine.selectedText;
     const tracks = distinctTracks(engine.textTracks(), sel);
-    optionsDialog('Sottotitoli', [{ label: 'Disattivati', checked: sel == null }, ...tracks.map((t, i) => ({ label: core.tracks.displayName(asInfo(t), i), checked: t.index === sel }))],
+    optionsDialog(t('Sottotitoli'), [{ label: t('Disattivati'), checked: sel == null }, ...tracks.map((tr, i) => ({ label: core.tracks.displayName(asInfo(tr), i), checked: tr.index === sel }))],
       (i) => { engine.selectText(i === 0 ? null : tracks[i - 1].index); if (i === 0) subtitleEl.classList.add('hidden'); textDialog(); });
   }
   function choiceDialog<T>(title: string, options: [string, T][], selected: T, apply: (v: T) => void): void {
@@ -591,27 +592,27 @@ export function playerScreen(initial: PlayRequest): Screen {
     core.playerPreferences.update((s) => ({ ...s, subtitleStyle: { ...s.subtitleStyle, ...change } })).catch(() => undefined);
   }
   function aspectDialog(): void {
-    optionsDialog('Formato', ASPECTS.map((l, i) => ({ label: l, checked: aspect === i })), (i) => {
+    optionsDialog(t('Formato'), ASPECTS.map((l, i) => ({ label: l, checked: aspect === i })), (i) => {
       aspect = i; prefs.set('aspect', String(i)); engine.setAspect(i);
     });
   }
   function menu(): void {
     const entries: [string, () => void][] = [
       [sleepLabel(), () => sleepDialog()],
-      [`Statistiche: ${statsVisible ? 'ON' : 'OFF'}`, () => { statsVisible = !statsVisible; renderStats(); }],
-      ['Perché si blocca?', () => whyStalls()],
+      [statsVisible ? t('Statistiche: ON') : t('Statistiche: OFF'), () => { statsVisible = !statsVisible; renderStats(); }],
+      [t('Perché si blocca?'), () => whyStalls()],
     ];
-    menuDialog('Opzioni', entries.map((e) => e[0]), (i) => entries[i][1]());
+    menuDialog(t('Opzioni'), entries.map((e) => e[0]), (i) => entries[i][1]());
   }
   function sleepLabel(): string {
     const rem = sessionTimer ? sessionTimer.sleepRemainingMs(Date.now()) : null;
-    return rem != null ? `Spegnimento alle ${Format.clock(Date.now() + rem)}` : 'Timer di spegnimento';
+    return rem != null ? t('Spegnimento alle {time}', { time: Format.clock(Date.now() + rem) }) : t('Timer di spegnimento');
   }
   function sleepDialog(): void {
     const values = [0, 15, 30, 60, 90];
     if (isLive() && nowProg) values.push(-1);
     const active = sessionTimer && sessionTimer.sleepRemainingMs(Date.now()) != null;
-    optionsDialog(sleepLabel(), values.map((v) => ({ label: v === 0 ? 'Disattivato' : v === -1 ? 'Fine programma' : `${v} min`, checked: v === 0 && !active })), (i) => {
+    optionsDialog(sleepLabel(), values.map((v) => ({ label: v === 0 ? t('Disattivato') : v === -1 ? t('Fine programma') : `${v} min`, checked: v === 0 && !active })), (i) => {
       const v = values[i];
       if (!sessionTimer) return;
       if (v === 0) sessionTimer.cancelSleep();
@@ -621,8 +622,8 @@ export function playerScreen(initial: PlayRequest): Screen {
   }
   async function whyStalls(): Promise<void> {
     const d = await core.playback.diagnose(sourceId()).catch(() => null);
-    const base = 'I blocchi dipendono quasi sempre dalla rete o dal server del provider. Prova il buffer Grande nelle impostazioni, il cavo di rete al posto del Wi-Fi o un altro orario. Se succede con tutti i canali, il problema è del provider.';
-    confirmDialog('Perché si blocca?', d ? `${d.title}: ${d.message}\n\n${base}` : base, 'OK', () => undefined, 'Chiudi');
+    const base = t('I blocchi dipendono quasi sempre dalla rete o dal server del provider. Prova il buffer Grande nelle impostazioni, il cavo di rete al posto del Wi-Fi o un altro orario. Se succede con tutti i canali, il problema è del provider.');
+    confirmDialog(t('Perché si blocca?'), d ? `${d.title}: ${d.message}\n\n${base}` : base, 'OK', () => undefined, t('Chiudi'));
   }
 
   // ----- overlays: retry / error
@@ -630,7 +631,7 @@ export function playerScreen(initial: PlayRequest): Screen {
   function renderOverlay(): void {
     clear(overlay);
     if (retrying) {
-      const cancel = secondaryButton('Annulla', () => {
+      const cancel = secondaryButton(t('Annulla'), () => {
         window.clearTimeout(retryTimer);
         const e = retrying ? retrying.error : core.playback.errors.network();
         retrying = null;
@@ -642,14 +643,14 @@ export function playerScreen(initial: PlayRequest): Screen {
         h('div', { class: 'spinner', style: 'width:80px;height:80px' }),
         h('div', { class: 't-title-m', style: 'color:#fff;margin-top:32px' }, retrying.error.title),
         h('div', { class: 't-body-m c2', style: 'margin-top:8px' }, retrying.error.message),
-        h('div', { class: 't-label-l', style: 'color:var(--accent2);margin:20px 0 36px' }, `Riprovo tra ${retrying.seconds} s…`),
+        h('div', { class: 't-label-l', style: 'color:var(--accent2);margin:20px 0 36px' }, t('Riprovo tra {s} s…', { s: retrying.seconds })),
         cancel));
       overlay.style.background = 'rgba(0,0,0,0.6)';
     } else if (failure) {
-      const retryBtn = primaryButton('Riprova', () => { retry.reset(); start(); });
+      const retryBtn = primaryButton(t('Riprova'), () => { retry.reset(); start(); });
       retryBtn.setAttribute('data-default', '');
-      const backBtn = secondaryButton('Indietro', () => close());
-      const why = secondaryButton('Perché si blocca?', () => whyStalls());
+      const backBtn = secondaryButton(t('Indietro'), () => close());
+      const why = secondaryButton(t('Perché si blocca?'), () => whyStalls());
       overlay.appendChild(h('div', { class: 'col', style: 'width:920px;align-items:center;text-align:center' },
         h('span', { style: 'color:var(--live)' }, icon('wifi_off', 104)),
         h('div', { class: 't-title-l', style: 'color:#fff;margin-top:28px' }, failure.title),
@@ -710,9 +711,9 @@ export function playerScreen(initial: PlayRequest): Screen {
     const info = h('div', { class: 'col grow', style: 'min-width:0' },
       h('div', { class: 'row' }, c.num != null ? h('span', { class: 't-title-m', style: 'color:var(--accent2);margin-right:16px' }, String(c.num)) : null,
         h('span', { class: 't-title-m ellipsis' }, c.name)),
-      h('div', { class: 't-body-m c2 ellipsis' }, nowProg ? nowProg.title : 'Nessuna informazione sul programma'));
+      h('div', { class: 't-body-m c2 ellipsis' }, nowProg ? nowProg.title : t('Nessuna informazione sul programma')));
     if (nowProg) { const b = progressBar(epgProgress(nowProg), 'thin'); b.style.marginTop = '12px'; info.appendChild(b); }
-    if (nextProg) info.appendChild(h('div', { class: 't-body-s c2 ellipsis', style: 'margin-top:12px' }, `Dopo: ${Format.clock(nextProg.startAt)}  ${nextProg.title}`));
+    if (nextProg) info.appendChild(h('div', { class: 't-body-s c2 ellipsis', style: 'margin-top:12px' }, t('Dopo: {time}  {title}', { time: Format.clock(nextProg.startAt), title: nextProg.title })));
     const logo = h('div', { style: 'position:relative;width:160px;height:104px;border-radius:20px;overflow:hidden;margin-right:28px;flex:0 0 auto' }, artImage(c.logo, c.name, { fit: true }));
     (logo.firstChild as HTMLElement).style.cssText += ';position:absolute;left:0;top:0;width:100%;height:100%';
     banner.append(logo, info, h('div', { style: 'margin-left:20px' }, liveBadge()));
@@ -731,7 +732,7 @@ export function playerScreen(initial: PlayRequest): Screen {
     renderNumber();
     if (n == null) return;
     const target = zapper.channelForNumber(n) || await core.catalog.channelByNumber(sourceId(), n).catch(() => null);
-    if (!target || req.kind !== 'live' || !zapper) { app().toast(`Canale ${n} non trovato`); return; }
+    if (!target || req.kind !== 'live' || !zapper) { app().toast(t('Canale {n} non trovato', { n })); return; }
     if (!req.list.some((c) => c.id === target.id)) {
       // Different category: switch the zapping list to the target's category (Android commitNumber).
       let list: Channel[] = [];
@@ -768,7 +769,7 @@ export function playerScreen(initial: PlayRequest): Screen {
     },
     onActivate: (c) => { closeDrawer(); const cur = currentChannel(); if (!cur || cur.id !== c.id) apply(c); },
   });
-  drawer.append(h('div', { class: 't-title-l', style: 'padding:56px 40px 16px 72px' }, 'Canali'), drawerList.el);
+  drawer.append(h('div', { class: 't-title-l', style: 'padding:56px 40px 16px 72px' }, t('Canali')), drawerList.el);
   drawerList.el.style.cssText = 'position:absolute;left:0;right:0;top:136px;bottom:0;overflow:hidden';
 
   let drawerEpg = new Map<string, EpgProgram>();
@@ -814,12 +815,12 @@ export function playerScreen(initial: PlayRequest): Screen {
     const ep = nextEpisode();
     clear(nextPrompt);
     if (nextCountdown == null || !ep) { nextPrompt.classList.add('hidden'); nextZone = null; updateScope(); return; }
-    const playNow = primaryButton('Riproduci ora', () => playNextEpisode(), 'skip_next');
+    const playNow = primaryButton(t('Riproduci ora'), () => playNextEpisode(), 'skip_next');
     playNow.setAttribute('data-default', '');
-    const cancel = secondaryButton('Annulla', () => { nextDismissed = true; nextCountdown = null; renderNext(); });
+    const cancel = secondaryButton(t('Annulla'), () => { nextDismissed = true; nextCountdown = null; renderNext(); });
     const btns = h('div', { class: 'btns', style: 'margin-top:24px' }, playNow, cancel);
     nextPrompt.append(
-      h('div', { class: 't-label-l', style: 'color:var(--accent2)' }, `Prossimo episodio tra ${nextCountdown} s`),
+      h('div', { class: 't-label-l', style: 'color:var(--accent2)' }, t('Prossimo episodio tra {s} s', { s: nextCountdown })),
       h('div', { class: 't-title-m clamp2', style: 'margin-top:8px' }, `S${ep.season} E${ep.number} · ${ep.title}`), btns);
     nextPrompt.classList.remove('hidden');
     const had = !!nextZone && scope.current === nextZone;
@@ -851,22 +852,22 @@ export function playerScreen(initial: PlayRequest): Screen {
     if (st.kind === 'stop') {
       closeStillDialog();
       teardown();
-      app().toast(st.reason === 'INACTIVITY' ? 'Riproduzione interrotta per inattività' : 'Timer di spegnimento terminato', 5000);
+      app().toast(st.reason === 'INACTIVITY' ? t('Riproduzione interrotta per inattività') : t('Timer di spegnimento terminato'), 5000);
       close();
       return;
     }
     if (st.kind === 'ask') {
       if (!stillDialog) {
-        stillDialog = confirmDialog('Stai ancora guardando?', '', 'Continua a guardare', () => { stillDialog = null; interaction(); }, 'Esci');
-        // "Esci" = cancel button of the dialog: close the player too.
+        stillDialog = confirmDialog(t('Stai ancora guardando?'), '', t('Continua a guardare'), () => { stillDialog = null; interaction(); }, t('Esci'));
+        // "Esci" (Exit) = cancel button of the dialog: close the player too.
         const cancelBtn = stillDialog.el.querySelector('.btn.secondary') as HTMLElement | null;
         if (cancelBtn) cancelBtn.addEventListener('click', () => { stillDialog = null; close(); });
       }
       const body = stillDialog.el.querySelector('.dtitle') as HTMLElement | null;
       if (body) body.setAttribute('data-sub', '');
-      const msg = `La riproduzione si fermerà tra ${st.secondsLeft} s per non tenere occupata la connessione.`;
+      const msg = t('La riproduzione si fermerà tra {s} s per non tenere occupata la connessione.', { s: st.secondsLeft });
       let m = stillDialog.el.querySelector('.still-msg') as HTMLElement | null;
-      if (!m) { m = h('div', { class: 'still-msg t-body-l c2', style: 'margin-bottom:16px' }); const t = stillDialog.el.querySelector('.dtitle'); if (t && t.parentElement) t.parentElement.insertBefore(m, t.nextSibling); }
+      if (!m) { m = h('div', { class: 'still-msg t-body-l c2', style: 'margin-bottom:16px' }); const dt = stillDialog.el.querySelector('.dtitle'); if (dt && dt.parentElement) dt.parentElement.insertBefore(m, dt.nextSibling); }
       m.textContent = msg;
     } else if (prevKind === 'ask') {
       closeStillDialog();
@@ -874,9 +875,9 @@ export function playerScreen(initial: PlayRequest): Screen {
     if (st.kind === 'sleep') {
       clear(sleepPill);
       const plus = secondaryButton('+15 min', () => { sessionTimer?.extendSleep(15, Date.now()); handleSession(); });
-      const cancel = secondaryButton('Annulla', () => { sessionTimer?.cancelSleep(); handleSession(); });
+      const cancel = secondaryButton(t('Annulla'), () => { sessionTimer?.cancelSleep(); handleSession(); });
       const btns = h('div', { class: 'row' }, plus, h('div', { style: 'width:20px' }), cancel);
-      sleepPill.append(h('div', { class: 't-title-s', style: 'margin-right:28px' }, `Spegnimento tra ${st.secondsLeft} s`), btns);
+      sleepPill.append(h('div', { class: 't-title-s', style: 'margin-right:28px' }, t('Spegnimento tra {s} s', { s: st.secondsLeft })), btns);
       sleepPill.classList.remove('hidden');
       if (!sleepZone) { sleepZone = new ElementsZone(btns, { only: 'x' }); updateScope(); scope.focus(sleepZone); }
       else { const had = scope.current === sleepZone; sleepZone = new ElementsZone(btns, { only: 'x' }); updateScope(); if (had) scope.focus(sleepZone); }
@@ -915,7 +916,7 @@ export function playerScreen(initial: PlayRequest): Screen {
     stats.classList.toggle('hidden', !statsVisible);
     if (!statsVisible) return;
     const p = advisor ? advisor.profile() : null;
-    const lines = [...engine.stats(), `Buffer       ${p ? p.name : '—'}`];
+    const lines = [...engine.stats(), statLine(t('Buffer'), p ? p.name : '—')];
     stats.textContent = lines.join('\n');
   }
 
@@ -963,7 +964,7 @@ export function playerScreen(initial: PlayRequest): Screen {
     if (closed) return;
     closed = true;
     startToken++;
-    [hideTimer, zapTimer, bannerTimer, digitTimer, retryTimer, subTimer, spinnerTimer, scrubTimer].forEach((t) => window.clearTimeout(t));
+    [hideTimer, zapTimer, bannerTimer, digitTimer, retryTimer, subTimer, spinnerTimer, scrubTimer].forEach((id) => window.clearTimeout(id));
     window.clearInterval(tickTimer);
     closeStillDialog();
     teardown();
@@ -1049,5 +1050,5 @@ export function playerScreen(initial: PlayRequest): Screen {
 
 function errText(e: unknown): string {
   const m = e ? (e as Error).message : '';
-  return m || 'Riprova tra qualche istante.';
+  return m || t('Riprova tra qualche istante.');
 }

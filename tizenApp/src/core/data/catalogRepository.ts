@@ -9,7 +9,7 @@ import type { Ctx } from './context.ts';
 import { S, prefixRange } from './db.ts';
 import type { LibraryRepository } from './libraryRepository.ts';
 import type { CategoryPrefRecord, CategoryRecord, ChannelRecord, EpisodeRecord, MovieRecord, SeriesRecord } from './records.ts';
-import { toChannel, toEpisode, toMovie, toSeries } from './records.ts';
+import { UNTITLED_EPISODE, categoryName, episodeTitle, toChannel, toEpisode, toMovie, toSeries } from './records.ts';
 import type { SourceRepository } from './sourceRepository.ts';
 
 const DEFAULT_LIMIT = 5000;
@@ -37,7 +37,7 @@ export class CatalogRepository {
     for (const p of prefs) byId.set(p.id, p);
     return rows.map((c) => {
       const p = byId.get(c.id);
-      return { id: c.id, name: c.name, locked: p ? p.locked : false, hidden: p ? p.hidden : false };
+      return { id: c.id, name: categoryName(c.name), locked: p ? p.locked : false, hidden: p ? p.hidden : false };
     });
   }
 
@@ -276,7 +276,7 @@ export class CatalogRepository {
         id,
         season: flexInt(field(e, 'season')) ?? 1,
         number: flexInt(field(e, 'episode_num')) ?? 0,
-        title: flexString(field(e, 'title')) ?? 'Episodio',
+        title: flexString(field(e, 'title')) ?? UNTITLED_EPISODE, // stored like this, translated in the answer below
         plot: flexString(field(epInfo, 'plot')),
         image: flexString(field(epInfo, 'movie_image')) ?? flexString(field(epInfo, 'cover_big')),
         durationSec: XtreamInfoParser.durationSec(epInfo),
@@ -321,7 +321,7 @@ export class CatalogRepository {
       cast: flexString(field(info, 'cast')),
       director: flexString(field(info, 'director')),
       seasons: seasonsOf(sorted),
-      episodes: sorted,
+      episodes: sorted.map((ep) => ({ ...ep, title: episodeTitle(ep.title) })),
     };
   }
 

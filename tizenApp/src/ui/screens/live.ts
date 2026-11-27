@@ -1,6 +1,7 @@
 // Live (Android ui/live/Live.kt): categories in a vertical rail on the left, channels with now/next on the right.
 // Long-press OK on a channel toggles the favourite (Android: long click). The search bar searches only channels
 // (and programmes on now, which open their channel): its results replace the channel list.
+import { t } from '../../core/util/i18n.ts';
 import type { Category, Channel, ChannelWithEpg, SmartSearchResults } from '../../core/api.ts';
 import { ALL_CATEGORY, FAVORITES_CATEGORY } from '../../core/api.ts';
 import { app } from '../app.ts';
@@ -27,11 +28,11 @@ export function liveTab(): Tab {
   /** Search results listed because of a programme on now (not of the channel name). */
   const liveHits = new Set<string>();
 
-  const guideBtn = iconButton('calendar_view_week', 'Guida TV', () => {
+  const guideBtn = iconButton('calendar_view_week', t('Guida TV'), () => {
     if (session.sourceId >= 0 && selected) actions.openGuide(session.sourceId, selected);
   });
-  const search = sectionSearch('Cerca canali e programmi in onda', (q) => { if (q) runSearch(); else loadChannels(false); });
-  const top = h('div', { class: 'topbar' }, h('div', { class: 'title t-headline grow' }, 'Live'), search.el, guideBtn);
+  const search = sectionSearch(t('Cerca canali e programmi in onda'), (q) => { if (q) runSearch(); else loadChannels(false); });
+  const top = h('div', { class: 'topbar' }, h('div', { class: 'title t-headline grow' }, t('Live')), search.el, guideBtn);
   const topZone = new ElementsZone(top, { only: 'x' });
 
   const rail = new VirtualList<Chip>('cat-rail', {
@@ -76,14 +77,14 @@ export function liveTab(): Tab {
     const body = h('div', { class: 'col grow' }, nameLine);
     const now = item.now;
     if (now) {
-      const t = Date.now();
+      const nowMs = Date.now();
       const hit = search.query && liveHits.has(ch.id);
       append(body, [
-        h('div', { class: 't-body-s ellipsis', style: `margin-top:4px;color:${hit ? 'var(--accent2)' : 'rgba(245,247,250,0.85)'}` }, hit ? `In onda ora: ${now.title}` : now.title),
-        h('div', { style: 'width:90%;margin-top:10px' }, progressBar((t - now.startAt) / Math.max(1, now.endAt - now.startAt), 'thin')),
+        h('div', { class: 't-body-s ellipsis', style: `margin-top:4px;color:${hit ? 'var(--accent2)' : 'rgba(245,247,250,0.85)'}` }, hit ? t('In onda ora: {title}', { title: now.title }) : now.title),
+        h('div', { style: 'width:90%;margin-top:10px' }, progressBar((nowMs - now.startAt) / Math.max(1, now.endAt - now.startAt), 'thin')),
         item.next ? h('div', { class: 't-body-s c2 ellipsis', style: 'margin-top:8px' }, `${Format.clock(item.next.startAt)}  ${item.next.title}`) : null]);
     } else {
-      body.appendChild(h('div', { class: 't-body-s c2 ellipsis' }, 'Nessuna informazione sul programma'));
+      body.appendChild(h('div', { class: 't-body-s c2 ellipsis' }, t('Nessuna informazione sul programma')));
     }
     return h('div', { class: 'ch-row s101' }, logo, body, fav ? h('span', { style: 'color:var(--accent);margin-left:16px' }, icon('star', 36)) : null);
   }
@@ -95,7 +96,7 @@ export function liveTab(): Tab {
       const fav = await core.library.toggleFavorite(item.channel.sourceId, 'LIVE', item.channel.id);
       if (fav) favorites.add(item.channel.id); else favorites.delete(item.channel.id);
       list.refresh();
-      app().toast(fav ? 'Aggiunto ai preferiti' : 'Rimosso dai preferiti');
+      app().toast(fav ? t('Aggiunto ai preferiti') : t('Rimosso dai preferiti'));
     } catch { /* ignore */ }
   }
 
@@ -113,7 +114,7 @@ export function liveTab(): Tab {
     if (sid < 0) { chips = []; rail.setItems([]); showEmpty(); return; }
     let cats: Category[] = [];
     try { cats = await core.catalog.categories(sid, 'LIVE'); } catch { /* empty */ }
-    chips = [{ id: FAVORITES_CATEGORY, label: 'Preferiti' }, { id: ALL_CATEGORY, label: 'Tutti' }, ...cats.map((c) => ({ id: c.id, label: c.name }))];
+    chips = [{ id: FAVORITES_CATEGORY, label: t('Preferiti') }, { id: ALL_CATEGORY, label: t('Tutti') }, ...cats.map((c) => ({ id: c.id, label: c.name }))];
     if (!selected || !chips.some((c) => c.id === selected)) selected = (chips[2] || chips[1]).id;
     rail.setItems(chips, false);
     const idx = chips.findIndex((c) => c.id === selected);
@@ -169,7 +170,7 @@ export function liveTab(): Tab {
     channels = chs.map((c) => ({ channel: c, now: null, next: null }));
     clear(listHost);
     if (!channels.length) {
-      listHost.appendChild(emptyState('live_tv', 'Nessun canale in questa categoria'));
+      listHost.appendChild(emptyState('live_tv', t('Nessun canale in questa categoria')));
       listHost.style.display = '';
     } else {
       listHost.style.display = 'none';
@@ -195,7 +196,7 @@ export function liveTab(): Tab {
   function showEmpty() {
     clear(listHost);
     listHost.style.display = '';
-    listHost.appendChild(emptyState('live_tv', 'Nessun canale in questa categoria'));
+    listHost.appendChild(emptyState('live_tv', t('Nessun canale in questa categoria')));
   }
 
   let visible = false;

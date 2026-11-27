@@ -1,6 +1,7 @@
 // Small IndexedDB wrapper (Kotlin used SQLDelight). Requests are issued synchronously inside a
 // transaction and results are delivered when the transaction completes, so the code never relies
 // on keeping a transaction alive across promise continuations (fragile on older engines).
+import { t } from '../util/i18n.ts';
 
 export const DB_NAME = 'steplayer';
 const DB_VERSION = 1;
@@ -73,8 +74,8 @@ export function openDb(factory: IDBFactory, name: string = DB_NAME): Promise<Db>
     const req = factory.open(name, DB_VERSION);
     req.onupgradeneeded = () => upgrade(req.result);
     req.onsuccess = () => resolve(new Db(req.result));
-    req.onerror = () => reject(req.error ?? new Error('Impossibile aprire il database'));
-    req.onblocked = () => reject(new Error('Database bloccato da un\'altra scheda'));
+    req.onerror = () => reject(req.error ?? new Error(t('Impossibile aprire il database')));
+    req.onblocked = () => reject(new Error(t("Database bloccato da un'altra scheda")));
   });
 }
 
@@ -120,8 +121,8 @@ export class Db {
       tx.oncomplete = () => {
         try { resolve(getter()); } catch (e) { reject(e); }
       };
-      tx.onerror = () => reject(tx.error ?? new Error('Errore del database'));
-      tx.onabort = () => reject(tx.error ?? new Error('Operazione sul database annullata'));
+      tx.onerror = () => reject(tx.error ?? new Error(t('Errore del database')));
+      tx.onabort = () => reject(tx.error ?? new Error(t('Operazione sul database annullata')));
     });
   }
 

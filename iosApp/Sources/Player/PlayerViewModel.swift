@@ -59,6 +59,8 @@ final class PlayerViewModel {
     var showSyncPanel = false
     /// tvOS custom (VLC) player: subtitle track and style panel.
     var showSubtitlePanel = false
+    /// tvOS custom (VLC) player: audio track panel.
+    var showAudioPanel = false
     var showConnectionTest = false
     private(set) var settings: PlayerSettings?
 
@@ -101,6 +103,16 @@ final class PlayerViewModel {
     @ObservationIgnored private let advisorFor: (BufferMode) -> BufferAdvisor
     @ObservationIgnored private var manualAudio = false
     @ObservationIgnored private var manualSubtitle = false
+    /// The audio track wanted for this item (the user's choice, or the preferred language when only VLC can play it):
+    /// described by what survives a new engine or a retry, where track ids change.
+    @ObservationIgnored private var chosenAudio: WantedAudio?
+    /// `chosenAudio` still to be applied to the engine just opened (its tracks may show up a moment later).
+    @ObservationIgnored private var pendingAudio: WantedAudio?
+    /// VLC is opening this stream only for an audio track AVPlayer can't play, and hasn't played it yet.
+    @ObservationIgnored private var audioSwitchUnproven = false
+    /// ...and it couldn't: AVPlayer plays it with its own audio, the other tracks are no longer offered.
+    @ObservationIgnored private var audioSwitchFailed = false
+    @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var bannerTask: Task<Void, Never>?
     @ObservationIgnored private var delaysKey: String?
     @ObservationIgnored private lazy var retryPolicy = core.playback.retryPolicy(isLive: isLive)
@@ -437,6 +449,16 @@ final class PlayerViewModel {
         let liveNeedsVLC = isLive && Self.vlcLiveSources.contains(sourceId)
         var wantsVLC = forceVLC || EngineRouting.prefersVLC(stream.container)
             || (VLCSupport.isAvailable && (needsDelays || unknownLive || liveNeedsVLC))
+        // A channel seen before in this session whose audio in the preferred language is a stream AVPlayer can't
+        // reach (muxed in the HLS segments): VLC right away, instead of starting AVPlayer and switching.
+        if !wantsVLC, VLCSupport.isAvailable, !audioSwitchFailed, !manualAudio, chosenAudio == nil, let settings,
+           let known = PlaybackURL.make(stream.url).flatMap({ MuxedAudioProbe.cached($0.absoluteString) }), known.count > 1,
+           let pick = Tracks.shared.pickAudio(tracks: known, settings: settings, deviceLanguages: Locale.preferredLanguages),
+           pick.id != known[0].id, Tracks.shared.languageOf(track: known[0]) != nil {
+            chosenAudio = WantedAudio(pick, among: known)
+            audioSwitchUnproven = true
+            wantsVLC = true
+        }
         #if DEBUG
         // Development only: `STEPLAYER_DEMO_FORCE_VLC=1` proves the VLC engine on the simulator.
         if ProcessInfo.processInfo.environment["STEPLAYER_DEMO_FORCE_VLC"] == "1" { wantsVLC = true }
@@ -463,7 +485,11 @@ final class PlayerViewModel {
         }
         newEngine.onReady = { [weak self] in
             guard let self, self.engineGeneration == gen else { return }
-            Task { await self.autoSelectTracks() }
+            self.tracksChanged()
+        }
+        newEngine.onTracksChanged = { [weak self] in
+            guard let self, self.engineGeneration == gen, !self.isClosed else { return }
+            self.tracksChanged()
         }
         newEngine.onStall = { [weak self] in
             guard let self, self.engineGeneration == gen else { return }
@@ -484,6 +510,12 @@ final class PlayerViewModel {
             self.shouldDismiss = true
         }
         #endif
+        (newEngine as? AVPlayerEngine)?.listsUnplayableAudio = !audioSwitchFailed
+        // The lists belong to the stream being opened: the previous one's tracks go away with it.
+        tracksTask?.cancel()
+        if !audioTracks.isEmpty { audioTracks = [] }
+        if !subtitleTracks.isEmpty { subtitleTracks = [] }
+        pendingAudio = chosenAudio
         engine = newEngine
         PlaybackErrorText.engineChoice(newEngine is AVPlayerEngine ? "AVPlayer" : "VLC", container: s.container,
                                        reason: forceVLC ? "forced" : (unknownLive ? "unknown-live" : (liveNeedsVLC ? "source-needs-vlc" : "routing")))
@@ -499,6 +531,7 @@ final class PlayerViewModel {
         teardown()
         let token = startToken
 
+        if giveUpAudioSwitch() { return }
         // AVPlayer can't open or decode this stream: VLC gets it right away (once per item).
         if shouldTryVLC(f) {
             PlaybackErrorText.record(PlaybackErrorText.code(f.nsError) ?? f.message, context: "AVPlayer failed, trying VLC")
@@ -724,6 +757,7 @@ final class PlayerViewModel {
         cancelPendingRetry()
         retryPolicy.reset()
         forceVLC = false
+        resetTrackChoices()
         resumeAt = nil
         zapTask?.cancel()
         zapTask = Task { [weak self] in
@@ -759,6 +793,7 @@ final class PlayerViewModel {
         item = .episode(s, next, all: all)
         resumeAt = nil
         forceVLC = false
+        resetTrackChoices()
         retryPolicy.reset()
         Task { await start() }
     }
@@ -789,13 +824,28 @@ final class PlayerViewModel {
         guard let engine else { return }
         audioTracks = await engine.audioTracks()
         subtitleTracks = await engine.subtitleTracks()
+        func names(_ list: [TrackOption]) -> String { list.map { ($0.isSelected ? "*" : "") + $0.name }.joined(separator: ", ") }
+        PlaybackErrorText.note("tracks audio=[\(names(audioTracks))] subtitles=[\(names(subtitleTracks))]")
     }
 
     func selectAudio(_ t: TrackOption) {
         manualAudio = true
         interaction()
-        engine?.selectAudio(t.id)
-        Task { try? await Task.sleep(for: .milliseconds(300)); await refreshTracks() }
+        guard let engine else { return }
+        // A track the stream carries but this engine can't play (see `needsOtherEngine`): VLC plays it.
+        let needsVLC = engine.needsOtherEngine(forAudio: t.id) && VLCSupport.isAvailable
+        if !needsVLC { engine.selectAudio(t.id) }
+        Task {
+            let audio = await engine.trackInfos().audio
+            guard self.engine === engine, !isClosed else { return }
+            if let info = audio.first(where: { $0.id == t.id }) { chosenAudio = WantedAudio(info, among: audio) }
+            if needsVLC, chosenAudio != nil {
+                reopenWithVLCForAudio()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            await refreshTracks()
+        }
     }
 
     func selectSubtitle(_ t: TrackOption?) {
@@ -837,6 +887,7 @@ final class PlayerViewModel {
                 return
             }
             if engine.isPlaying {
+                if audioSwitchUnproven, !(engine is AVPlayerEngine), currentTime > 0 { audioSwitchUnproven = false }
                 if healthySince == nil { healthySince = Date() }
                 if let since = healthySince, Date().timeIntervalSince(since) > 30 {
                     retryPolicy.reset()
@@ -880,6 +931,7 @@ final class PlayerViewModel {
             return
         }
         teardown()
+        if giveUpAudioSwitch() { return }
         scheduleRetryOrFail(PlaybackErrors.shared.stalled())
     }
 
@@ -1005,30 +1057,102 @@ final class PlayerViewModel {
 
     // MARK: Tracks (automatic selection)
 
+    /// The engine is ready, or its track list changed afterwards (streams that show up late): select again and
+    /// refresh the lists. Only the latest run counts.
+    private func tracksChanged() {
+        tracksTask?.cancel()
+        tracksTask = Task { [weak self] in await self?.autoSelectTracks() }
+    }
+
     private func autoSelectTracks() async {
         guard let engine else { return }
-        if let settings, !(manualAudio && manualSubtitle) {
-            var (audio, subs) = await engine.trackInfos()
+        if let settings {
+            let (audio, subs) = await engine.trackInfos()
+            let current = await engine.audioTracks().first(where: \.isSelected)?.id
+            guard !Task.isCancelled, self.engine === engine, !isClosed else { return }
             let languages = Locale.preferredLanguages
-            var chosenAudio = audio.first(where: \.isDefault)
-            if !manualAudio, let pick = Tracks.shared.pickAudio(tracks: audio, settings: settings, deviceLanguages: languages) {
-                engine.selectAudio(pick.id)
-                chosenAudio = pick
+            var chosen = audio.first { $0.id == current } ?? audio.first(where: \.isDefault)
+            // The track wanted from before this engine opened (the user's choice, kept across retries and engine
+            // changes) comes first; otherwise the preferred language, unless the user chose by hand.
+            var target: TrackInfo?
+            if let pending = pendingAudio {
+                let deadline = pending.deadline ?? Date().addingTimeInterval(6)
+                pendingAudio?.deadline = deadline
+                target = pendingAudio?.match(in: audio)
+                if target != nil || Date() >= deadline { pendingAudio = nil } // found, or it isn't coming
+            } else if !manualAudio {
+                target = Tracks.shared.pickAudio(tracks: audio, settings: settings, deviceLanguages: languages)
             }
-            // VLC lists an MKV's subtitles a moment after "ready": wait for them (up to ~6 s), or nothing gets selected.
-            var waited = 0
-            while subs.isEmpty && !manualSubtitle && waited < 12 && self.engine === engine && !isClosed {
-                try? await Task.sleep(for: .milliseconds(500))
-                waited += 1
-                subs = await engine.trackInfos().subtitles
+            if let target {
+                if !engine.needsOtherEngine(forAudio: target.id) {
+                    if target.id != current { engine.selectAudio(target.id) }
+                    chosen = target
+                } else if VLCSupport.isAvailable, !audioSwitchFailed, manualAudio || canLeaveAVPlayer(engine, playing: chosen) {
+                    chosenAudio = WantedAudio(target, among: audio)
+                    reopenWithVLCForAudio()
+                    return
+                }
             }
             if !manualSubtitle, !subs.isEmpty {
-                let pick = Tracks.shared.pickSubtitle(tracks: subs, selectedAudio: chosenAudio, settings: settings, deviceLanguages: languages)
+                let pick = Tracks.shared.pickSubtitle(tracks: subs, selectedAudio: chosen, settings: settings, deviceLanguages: languages)
                 engine.selectSubtitle(pick?.id)
             }
             try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, self.engine === engine, !isClosed else { return }
         }
         await refreshTracks()
+        // The wanted track isn't listed (yet): look again once the wait for it is over.
+        if let deadline = pendingAudio?.deadline {
+            try? await Task.sleep(for: .seconds(max(0.5, deadline.timeIntervalSinceNow + 0.5)))
+            guard !Task.isCancelled, self.engine === engine, !isClosed, pendingAudio != nil else { return }
+            await autoSelectTracks()
+        }
+    }
+
+    /// AVPlayer is the only engine with AirPlay and Picture in Picture: the automatic selection moves the stream
+    /// to VLC only when the audio AVPlayer plays is known to be in another language (a stream without a language
+    /// tag may well be the right one), and never while AirPlay or Picture in Picture is in use. A choice made by
+    /// hand always does.
+    private func canLeaveAVPlayer(_ engine: PlayerEngine, playing: TrackInfo?) -> Bool {
+        guard let av = engine as? AVPlayerEngine else { return true }
+        guard let playing, Tracks.shared.languageOf(track: playing) != nil else { return false }
+        if av.isExternalPlaybackActive { return false }
+        #if os(iOS)
+        if av.isPictureInPictureActive { return false }
+        #endif
+        return true
+    }
+
+    /// Reopens the stream with VLC to play `chosenAudio`, a track AVPlayer lists but can't play.
+    private func reopenWithVLCForAudio() {
+        PlaybackErrorText.note("audio track not playable by AVPlayer: reopening with VLC")
+        audioSwitchUnproven = true
+        forceVLC = true
+        if !isLive && currentTime > 1 { resumeAt = currentTime }
+        Task { await start() }
+    }
+
+    /// VLC was opened only for an audio track and can't play this stream: back to AVPlayer and the audio it has.
+    private func giveUpAudioSwitch() -> Bool {
+        guard audioSwitchUnproven, let engine, !(engine is AVPlayerEngine) else { return false }
+        PlaybackErrorText.note("VLC failed after an audio switch: back to AVPlayer")
+        audioSwitchUnproven = false
+        audioSwitchFailed = true
+        chosenAudio = nil
+        pendingAudio = nil
+        forceVLC = false
+        Task { await start() }
+        return true
+    }
+
+    /// New content (zap, next episode): its tracks are chosen from scratch, like on Android.
+    private func resetTrackChoices() {
+        manualAudio = false
+        manualSubtitle = false
+        chosenAudio = nil
+        pendingAudio = nil
+        audioSwitchUnproven = false
+        audioSwitchFailed = false
     }
 
     // MARK: Audio / subtitle sync
@@ -1212,5 +1336,35 @@ final class PlayerViewModel {
         } else {
             DispatchQueue.main.async { work() }
         }
+    }
+}
+
+/// An audio track described by what stays true when the stream is reopened (track ids differ between engines
+/// and between two openings): the stream's PID, its language, its place among the audio tracks.
+struct WantedAudio {
+    let pid: Int?
+    let language: String?
+    let position: Int
+    /// Until when to wait for a track in `language` before settling for the one at `position`.
+    var deadline: Date?
+
+    init(_ track: TrackInfo, among tracks: [TrackInfo]) {
+        pid = track.id.hasPrefix(MuxedAudioProbe.idPrefix) ? Int(track.id.dropFirst(MuxedAudioProbe.idPrefix.count)) : nil
+        language = Tracks.shared.languageOf(track: track)
+        position = tracks.firstIndex { $0.id == track.id } ?? 0
+    }
+
+    /// nil while the track isn't listed yet (VLC adds the streams of an MPEG-TS as their data arrives).
+    func match(in tracks: [TrackInfo]) -> TrackInfo? {
+        // VLC numbers the streams of an MPEG-TS by their PID.
+        if let pid, let same = tracks.first(where: { $0.id == String(pid) || $0.id == MuxedAudioProbe.idPrefix + String(pid) }) { return same }
+        if let language {
+            let same = tracks.filter { Tracks.shared.languageOf(track: $0) == language }
+            if same.count == 1 { return same[0] }
+            if position < tracks.count, same.contains(where: { $0.id == tracks[position].id }) { return tracks[position] }
+            if let first = same.first { return first }
+            if let deadline, Date() < deadline { return nil }
+        }
+        return position < tracks.count ? tracks[position] : nil
     }
 }

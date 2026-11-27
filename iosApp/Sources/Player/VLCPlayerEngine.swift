@@ -50,6 +50,7 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     var onReady: (() -> Void)?
     var onStall: (() -> Void)?
     var onStateChange: (() -> Void)?
+    var onTracksChanged: (() -> Void)?
     var bufferProfile: BufferProfile?
     var subtitleStyle: SubtitleStyle?
     let supportsDelays = true
@@ -190,14 +191,26 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         }
         #endif
         Task { @MainActor [weak self] in
-            // Signal readiness (tracks + delays) once playback has begun.
-            for _ in 0..<40 {
-                try? await Task.sleep(for: .milliseconds(250))
+            // Signal readiness (tracks + delays) once playback has begun, however long the stream takes to start
+            // (it used to give up after 10 s: a slow stream then never got its track lists), then every change of
+            // the track list: VLC adds the streams of an MPEG-TS (and an MKV's subtitles) as their data arrives.
+            var ready = false
+            var tracks = ""
+            while true {
+                try? await Task.sleep(for: .milliseconds(ready ? 500 : 250))
                 guard let self, self.player === player else { return }
-                if player.isPlaying {
+                if !ready {
+                    guard player.isPlaying else { continue }
+                    ready = true
+                    tracks = self.tracksSignature(player)
                     self.setDelays(audioMs: self.audioDelayMs, subtitleMs: self.subtitleDelayMs)
                     self.onReady?()
-                    return
+                    continue
+                }
+                let now = self.tracksSignature(player)
+                if now != tracks {
+                    tracks = now
+                    self.onTracksChanged?()
                 }
             }
         }
@@ -350,34 +363,88 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
 
     // Track APIs differ between VLCKit 3 (index/name arrays) and 4 (track objects).
     #if canImport(MobileVLCKit) || canImport(TVVLCKit)
+    /// Changes whenever VLC adds or drops an audio / subtitle stream (MPEG-TS streams show up as their data arrives).
+    private func tracksSignature(_ player: VLCMediaPlayer) -> String {
+        func ids(_ list: [Any]?) -> String { ((list as? [NSNumber]) ?? []).map(\.stringValue).joined(separator: ",") }
+        return ids(player.audioTrackIndexes) + "|" + ids(player.videoSubTitlesIndexes)
+    }
+
+    /// Language, title and channels of a stream as the container declares them. VLC's track names alone
+    /// ("Track 1 - [Italian]", "Dolby 5.1 - [English]") lose the language code and mix title and language.
+    private struct Declared {
+        let id: Int
+        let language: String?
+        let title: String?
+        let channels: Int
+    }
+
+    private func declaredTracks(_ type: String) -> [Declared] {
+        ((player?.media?.tracksInformation as? [[String: Any]]) ?? []).compactMap { t in
+            guard (t[VLCMediaTracksInformationType] as? String) == type,
+                  let id = (t[VLCMediaTracksInformationId] as? NSNumber)?.intValue else { return nil }
+            func text(_ key: String) -> String? {
+                (t[key] as? String).map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            return Declared(id: id, language: text(VLCMediaTracksInformationLanguage), title: text(VLCMediaTracksInformationDescription),
+                            channels: (t[VLCMediaTracksInformationAudioChannelsNumber] as? NSNumber)?.intValue ?? 0)
+        }
+    }
+
     func trackInfos() async -> (audio: [TrackInfo], subtitles: [TrackInfo]) {
-        func map(_ names: [Any]?, _ ids: [Any]?) -> [TrackInfo] {
+        guard let player else { return ([], []) }
+        func map(_ names: [Any]?, _ ids: [Any]?, _ declared: [Declared]) -> [TrackInfo] {
             let n = (names as? [String]) ?? []
             let i = (ids as? [NSNumber]) ?? []
-            return zip(n, i).filter { $0.1.intValue >= 0 }.map {
-                TrackInfo(id: $0.1.stringValue, language: nil, label: $0.0, channelCount: 0, isDefault: false, isForced: false)
+            let listed = zip(n, i).filter { $0.1.intValue >= 0 }
+            // The two lists share the stream ids (MKV, MP4) or, when VLC numbers them differently (MPEG-TS: PIDs
+            // here, 0, 1, 2... there), pair up by position. Neither (a stream just added): the name alone.
+            let byId = Dictionary(declared.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var paired: [Declared?] = listed.map { byId[$0.1.intValue] }
+            if paired.contains(where: { $0 == nil }) {
+                paired = declared.count == listed.count ? declared : listed.map { _ in nil }
+            }
+            // VLC learns a stream's channels when it decodes it (MPEG-TS): "Stereo" on the track in use only would
+            // read as a difference between the tracks, so channels are shown when known for all of them.
+            let channelsKnown = paired.allSatisfy { ($0?.channels ?? 0) > 0 }
+            return zip(listed, paired).map { entry, info in
+                let (name, id) = entry
+                // "Title - [Language]" / "Track 3": the part before the language, unless it's VLC's own placeholder.
+                var title = name.replacingOccurrences(of: #"\s*-?\s*\[[^\]]*\]\s*$"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                if title.range(of: #"^(Track|Traccia|Pista|Piste|Spur) \d+$"#, options: .regularExpression) != nil { title = "" }
+                let label = info?.title ?? (title.isEmpty ? nil : title)
+                // Without the declared language the shared rules read it from VLC's name ("... - [Italian]").
+                let tag = TrackListing.language(tag: info?.language, title: label)
+                return TrackInfo(id: id.stringValue, language: tag, label: tag == nil && name.contains("[") ? name : label,
+                                 channelCount: channelsKnown ? Int32(info?.channels ?? 0) : 0, isDefault: false, isForced: false)
             }
         }
-        guard let player else { return ([], []) }
-        return (map(player.audioTrackNames, player.audioTrackIndexes), map(player.videoSubTitlesNames, player.videoSubTitlesIndexes))
+        return (map(player.audioTrackNames, player.audioTrackIndexes, declaredTracks(VLCMediaTracksInformationTypeAudio)),
+                map(player.videoSubTitlesNames, player.videoSubTitlesIndexes, declaredTracks(VLCMediaTracksInformationTypeText)))
     }
-    /// VLC reports only names ("Track 1 - [Italian]"): the shared rules read the language from them and keep one entry per language.
-    private func list(_ infos: [TrackInfo], selected: Int32?) -> [TrackOption] {
-        let selectedId = selected.map { String($0) }
+
+    func audioTracks() async -> [TrackOption] {
+        TrackListing.audio(await trackInfos().audio, selectedId: player.map { String($0.currentAudioTrackIndex) })
+    }
+    /// One entry per language for subtitles (shared rules).
+    func subtitleTracks() async -> [TrackOption] {
+        let infos = await trackInfos().subtitles
+        let selectedId = player.map { String($0.currentVideoSubTitleIndex) }
         let kept = Tracks.shared.distinct(tracks: infos, selectedId: selectedId)
         return kept.enumerated().map { n, t in
             TrackOption(id: t.id, name: Tracks.shared.displayName(track: t, index: Int32(n)), isSelected: t.id == selectedId)
         }
     }
-    func audioTracks() async -> [TrackOption] { list(await trackInfos().audio, selected: player?.currentAudioTrackIndex) }
-    func subtitleTracks() async -> [TrackOption] { list(await trackInfos().subtitles, selected: player?.currentVideoSubTitleIndex) }
+    func needsOtherEngine(forAudio id: String) -> Bool { false }
     func selectAudio(_ id: String) { if let i = Int32(id) { player?.currentAudioTrackIndex = i } }
     func selectSubtitle(_ id: String?) { player?.currentVideoSubTitleIndex = id.flatMap { Int32($0) } ?? -1 }
     #else
     // VLCKit 4: TODO map `audioTracks` / `textTracks` (VLCMediaPlayer.Track) to TrackInfo.
+    private func tracksSignature(_ player: VLCMediaPlayer) -> String { "" }
     func trackInfos() async -> (audio: [TrackInfo], subtitles: [TrackInfo]) { ([], []) }
     func audioTracks() async -> [TrackOption] { [] }
     func subtitleTracks() async -> [TrackOption] { [] }
+    func needsOtherEngine(forAudio id: String) -> Bool { false }
     func selectAudio(_ id: String) {}
     func selectSubtitle(_ id: String?) {}
     #endif

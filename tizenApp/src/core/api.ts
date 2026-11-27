@@ -202,7 +202,7 @@ export interface Core {
     all(): Promise<Source[]>;
     byId(id: number): Promise<Source | null>;
     setActive(id: number): Promise<void>;
-    /** Validates (Xtream login / M3U download) and stores; returns the new id. Throws an Error with an Italian message. */
+    /** Validates (Xtream login / M3U download) and stores; returns the new id. Throws an Error with a message for the user (app language). */
     add(input: SourceInput): Promise<number>;
     update(id: number, input: SourceInput): Promise<void>;
     delete(id: number): Promise<void>;
