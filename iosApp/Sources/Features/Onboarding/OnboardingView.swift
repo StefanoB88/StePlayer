@@ -7,6 +7,8 @@ enum Legal {
     static let acceptance = "Confermo che userò StePlayer solo con contenuti che ho il diritto di guardare"
     /// Android `privacy_note`, adapted: iOS keeps passwords in the Keychain (Portachiavi).
     static let privacy = "Tutti i dati restano sul tuo dispositivo. Le password sono cifrate nel Portachiavi di iOS. Nessun account, nessun tracciamento."
+    /// Apple TV: no "iOS" in the text.
+    static let privacyTV = "Tutti i dati restano sul tuo dispositivo. Le password sono cifrate nel Portachiavi. Nessun account, nessun tracciamento."
     static let privacySettings = "StePlayer non raccoglie alcun dato. Liste, preferiti, cronologia e download restano solo su questo dispositivo."
     static let affiliation = "StePlayer non è affiliato con alcun provider e non fornisce contenuti, liste o abbonamenti."
     static let openSource = "StePlayer usa VLCKit e libVLC di VideoLAN (MobileVLCKit 3.7.5, TVVLCKit 3.0, con i decoder FFmpeg inclusi), distribuiti con licenza GNU LGPL 2.1. Codice sorgente: https://code.videolan.org/videolan/VLCKit"
@@ -38,6 +40,86 @@ struct WelcomeView: View {
     @State private var landscape = false
 
     var body: some View {
+        #if os(tvOS)
+        tvBody
+        #else
+        phoneBody
+        #endif
+    }
+
+    #if os(tvOS)
+    private enum Field: Hashable { case confirm, accept }
+    @FocusState private var focus: Field?
+
+    /// Apple TV: everything on one screen, in two columns. The phone layout (one long column in a ScrollView) was
+    /// taller than the TV screen: the checkbox and "Ho capito e accetto" sat below the edge, nothing had focus and
+    /// the remote did nothing (App Review 2.1(a), tvOS 1.0.0 build 6, "welcome screen ... unresponsive").
+    /// The checkbox has focus from the start; ticking it moves focus to the button, so OK, OK opens the app.
+    private var tvBody: some View {
+        HStack(alignment: .center, spacing: 80) {
+            VStack(spacing: 0) {
+                BrandMark(size: 140)
+                    .background {
+                        RadialGradient(colors: [Theme.primary.opacity(0.35), .clear], center: .center, startRadius: 0, endRadius: 260)
+                            .frame(width: 520, height: 520)
+                            .allowsHitTesting(false)
+                    }
+                Spacer().frame(height: 36)
+                Text("Benvenuto in StePlayer").font(AppFont.displaySmall).foregroundStyle(Theme.textPrimary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Spacer().frame(height: 16)
+                Text("Lettore multimediale per le tue liste. Veloce, pulito e privato.")
+                    .font(AppFont.bodyLarge).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(width: 560)
+
+            VStack(alignment: .leading, spacing: 0) {
+                InfoCard(symbol: "building.columns.fill", text: Legal.gate)
+                Spacer().frame(height: 16)
+                InfoCard(symbol: "lock.fill", text: Legal.privacyTV)
+                Spacer().frame(height: 24)
+                Button { confirmed.toggle() } label: {
+                    HStack(spacing: 16) {
+                        Image(systemName: confirmed ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 36))
+                            .foregroundStyle(confirmed ? Theme.primary : Theme.textSecondary)
+                        Text(Legal.acceptance).font(AppFont.bodyMedium).foregroundStyle(Theme.textPrimary)
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 14).padding(.horizontal, 18)
+                    .background(Theme.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(radius: 18, scale: 1.02))
+                .focused($focus, equals: .confirm)
+                .accessibilityAddTraits(confirmed ? .isSelected : [])
+                Spacer().frame(height: 24)
+                PrimaryButton(text: "Ho capito e accetto", enabled: confirmed, fullWidth: true) {
+                    legalAccepted = true
+                    onContinue()
+                }
+                .focused($focus, equals: .accept)
+            }
+            .frame(width: 900)
+        }
+        .padding(.horizontal, 80)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background.ignoresSafeArea())
+        .defaultFocus($focus, .confirm)
+        .onAppear {
+            confirmed = legalAccepted
+            focus = confirmed ? .accept : .confirm
+        }
+        .onChange(of: confirmed) { _, now in
+            // The button turns enabled (focusable) in this same update: move to it on the next one.
+            if now { Task { @MainActor in focus = .accept } }
+        }
+    }
+    #endif
+
+    private var phoneBody: some View {
         ScrollView {
             VStack(spacing: 0) {
                 BrandMark(size: 88)

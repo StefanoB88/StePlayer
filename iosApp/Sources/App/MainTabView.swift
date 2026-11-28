@@ -172,6 +172,14 @@ private struct NavRail: View {
     @Environment(AppModel.self) private var app
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    #if os(tvOS)
+    /// Apple TV: the app opens with focus on the current tab of the rail. Without it nothing was focused after the
+    /// first sync, and "right" landed on an unexpected tab. Once per launch: coming back from a detail page the
+    /// system puts focus back on the card that opened it.
+    @FocusState private var focusedTab: AppTab?
+    private static var initialFocusDone = false
+    #endif
+
     /// iPhone in landscape: only the tabs (search and settings are in every top bar), tighter, scrollable.
     private var short: Bool { !Theme.isTV && verticalSizeClass == .compact }
 
@@ -209,6 +217,13 @@ private struct NavRail: View {
         .background(Theme.surface.ignoresSafeArea())
         #if os(tvOS)
         .focusSection()
+        .defaultFocus($focusedTab, app.tab)
+        .task {
+            guard !Self.initialFocusDone else { return }
+            Self.initialFocusDone = true
+            try? await Task.sleep(for: .milliseconds(350))
+            focusedTab = app.tab
+        }
         #endif
     }
 
@@ -220,6 +235,9 @@ private struct NavRail: View {
             RailItem(symbol: "magnifyingglass", label: "Cerca", selected: false) { app.open(.search) }
             ForEach(AppTab.visible, id: \.self) { tab in
                 RailItem(symbol: tab.symbol, label: tab.title, selected: tab == app.tab) { app.tab = tab }
+                    #if os(tvOS)
+                    .focused($focusedTab, equals: tab)
+                    #endif
             }
             Spacer(minLength: 0)
             RailItem(symbol: "gearshape.fill", label: "Impostazioni", selected: false) { app.open(.settings) }

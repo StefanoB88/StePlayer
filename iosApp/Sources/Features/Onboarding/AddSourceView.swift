@@ -25,6 +25,9 @@ struct AddSourceView: View {
     @State private var error: String?
     @State private var usePhone = Theme.isTV
     @State private var prefilled = false
+    /// tvOS: the screen opens with focus on the "Usa il telefono / Inserisci con il telecomando" tabs, not on the
+    /// back arrow (OK as the first press went straight back to the welcome screen).
+    @FocusState private var tabFocus: Int?
 
     private var editingId: Int64? {
         if case let .edit(id) = mode { return id }
@@ -40,7 +43,7 @@ struct AddSourceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if offerPhone && !editing {
-                        SegmentedTabs(options: ["Usa il telefono", "Inserisci con il telecomando"], selected: usePhone ? 0 : 1) { usePhone = $0 == 0 }
+                        SegmentedTabs(options: ["Usa il telefono", "Inserisci con il telecomando"], selected: usePhone ? 0 : 1, focus: $tabFocus) { usePhone = $0 == 0 }
                     }
                     if offerPhone && usePhone && !editing {
                         PairingPanel().padding(.vertical, 16)
@@ -54,6 +57,14 @@ struct AddSourceView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        #if os(tvOS)
+        .defaultFocus($tabFocus, usePhone ? 0 : 1)
+        .task {
+            // After the push transition: the system otherwise lands on the back arrow (top left).
+            try? await Task.sleep(for: .milliseconds(350))
+            if tabFocus == nil, offerPhone, !editing { tabFocus = usePhone ? 0 : 1 }
+        }
+        #endif
         .task { await prefill() }
     }
 
@@ -180,6 +191,8 @@ struct AddSourceView: View {
 struct SegmentedTabs: View {
     let options: [String]
     let selected: Int
+    /// Focus binding of the tabs (value = tab index), used on tvOS to give the screen its first focus.
+    var focus: FocusState<Int?>.Binding? = nil
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -196,11 +209,20 @@ struct SegmentedTabs: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressStyle(radius: 40, scale: 1.02))
+                .modifier(TabFocus(focus: focus, index: i))
                 .accessibilityAddTraits(sel ? .isSelected : [])
             }
         }
         .padding(4)
         .background(Theme.surface, in: Capsule())
+    }
+}
+
+private struct TabFocus: ViewModifier {
+    let focus: FocusState<Int?>.Binding?
+    let index: Int
+    func body(content: Content) -> some View {
+        if let focus { content.focused(focus, equals: index) } else { content }
     }
 }
 

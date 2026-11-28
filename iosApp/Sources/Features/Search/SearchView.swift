@@ -16,7 +16,7 @@ struct SearchView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                RoundIconButton(symbol: "arrow.left", label: "Indietro") { app.back() }
+                if !Theme.isTV { RoundIconButton(symbol: "arrow.left", label: "Indietro") { app.back() } }
                 searchField.padding(.trailing, 8)
             }
             .padding(8)

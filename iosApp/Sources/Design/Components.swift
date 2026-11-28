@@ -457,7 +457,9 @@ struct AppTopBar<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let onBack {
+            // Apple TV: no on-screen back arrow, the remote's Menu / Back button goes back (tvOS convention). As the
+            // first focusable element it took the screen's first focus, so OK as the first press went back.
+            if let onBack, !Theme.isTV {
                 RoundIconButton(symbol: "arrow.left", label: "Indietro", action: onBack)
             } else {
                 Spacer().frame(width: 8)

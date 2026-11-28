@@ -234,6 +234,8 @@ struct DetailTopBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
+            // Apple TV: Menu goes back; an on-screen arrow took the first focus instead of "Riproduci".
+            if !Theme.isTV {
             Button { app.back() } label: {
                 Image(systemName: "arrow.left")
                     .font(.system(size: 44 * 0.42, weight: .semibold))
@@ -245,6 +247,7 @@ struct DetailTopBar: View {
             }
             .buttonStyle(PressStyle(radius: 22, scale: 1.1, circle: true))
             .accessibilityLabel("Indietro")
+            }
             Text(title)
                 .font(AppFont.titleLarge)
                 .foregroundStyle(Theme.textPrimary)
