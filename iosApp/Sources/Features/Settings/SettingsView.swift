@@ -24,6 +24,15 @@ struct SettingsView: View {
                                     ? "Ti avvisiamo nella Home 3 giorni e 1 giorno prima della scadenza comunicata dal provider."
                                     : "Ti avvisiamo 3 giorni e 1 giorno prima della scadenza comunicata dal provider.",
                                   isOn: app.remindersEnabled) { v in Task { await app.setRemindersEnabled(v) } }
+                        #if os(iOS)
+                        // The switch alone would look "on" while iOS delivers nothing.
+                        if app.remindersEnabled && app.notificationsDenied {
+                            SettingRow(symbol: "bell.slash.fill", title: "Notifiche disattivate",
+                                       subtitle: "Le notifiche di StePlayer sono disattivate nelle Impostazioni di iOS: gli avvisi compaiono solo nella Home. Tocca per attivarle.") {
+                                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+                            }
+                        }
+                        #endif
                     }
                     SettingsSection(title: "Note legali") {
                         SettingRow(symbol: "building.columns.fill", title: Legal.disclaimer)

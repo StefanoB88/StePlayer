@@ -164,7 +164,8 @@ struct AddSourceView: View {
         do {
             if let id = editingId {
                 try await model.updateSource(id, input)
-                model.back()
+                // The sync can take minutes: pop only if this form is still on top (the user may have gone back).
+                if model.path.last == .editSource(id: id) { model.back() }
             } else {
                 try await model.addSource(input)
                 model.path = []

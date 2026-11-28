@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+	Privacy manifest of the iOS and tvOS apps (one file, a resource of both targets).
+	StePlayer does not track and collects nothing: lists, favourites, history and downloads stay on the device.
+
+	Required-reason APIs, checked against the code and the imported symbols of the binaries:
+	- UserDefaults: the app's own settings (legal notice accepted, "new version" prompt, expiry reminders
+	  already planned). VLCKit reads its own defaults too.
+	- File timestamps (stat, fstat, lstat, fstatat) and system boot time (mach_absolute_time): not used by the
+	  app's Swift code nor by the release build of the Kotlin Shared framework; they are referenced by the
+	  embedded VLCKit (MobileVLCKit / TVVLCKit), which ships no privacy manifest of its own. It reads the
+	  metadata of the files it plays from the app's container and measures elapsed time for playback.
+	Not declared: disk space. VLCKit references fstatfs (to tell local from network file systems), which
+	matches none of Apple's approved reasons for that category; the app itself never reads the free space.
+-->
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

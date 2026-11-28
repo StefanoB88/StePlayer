@@ -122,9 +122,14 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
             Task { @MainActor in self?.statusChanged(item) }
         }
         let nc = NotificationCenter.default
+        // The hop to the main actor can land after `stop()` (or after the next `load`): an item that is no longer
+        // the current one has nothing to report.
         observers = [
-            nc.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.onEnded?() }
+            nc.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+                Task { @MainActor in
+                    guard let self, let item, item === self.player.currentItem else { return }
+                    self.onEnded?()
+                }
             },
             nc.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.onStall?() }
@@ -132,7 +137,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
             nc.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] note in
                 let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
                 Task { @MainActor in
-                    guard let self, let item else { return }
+                    guard let self, let item, item === self.player.currentItem else { return }
                     self.report(self.failure(for: item, error: error))
                 }
             },

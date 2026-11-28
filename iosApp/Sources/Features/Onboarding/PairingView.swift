@@ -25,6 +25,8 @@ struct PairingPanel: View {
     @State private var offline = false
     @State private var now = Date()
     @State private var sub: FlowSubscription?
+    /// The app went to the background while the code was up: the server is restarted on return.
+    @State private var wasInBackground = false
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -59,12 +61,25 @@ struct PairingPanel: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .onAppear(perform: begin)
+        .onAppear {
+            begin()
+            // The user is typing on the phone: the screen with the code must not go to sleep meanwhile.
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
         .onDisappear {
             sub = nil
             app.core.pairing.stop(keepState: false)
+            UIApplication.shared.isIdleTimerDisabled = false
         }
         .onReceive(ticker) { now = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in wasInBackground = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // Suspended meanwhile: the listening socket may be dead although the code is still on screen.
+            // Still waiting for the phone: start again, with a new code.
+            guard wasInBackground else { return }
+            wasInBackground = false
+            if let w = waiting, !verifying, failure == nil, w.expiresAtMs > .nowMs { begin() }
+        }
     }
 
     private func qr(_ url: String) -> some View {

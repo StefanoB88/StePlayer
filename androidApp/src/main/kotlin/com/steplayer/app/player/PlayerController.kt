@@ -150,6 +150,8 @@ data class PlayerUiState(
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
     /** Bumped when the ExoPlayer instance is rebuilt (new buffer profile): views must re-bind. */
     val playerGeneration: Int = 0,
+    /** Path of the downloaded file being played (null = streaming): the seek bar previews its frames. */
+    val localPath: String? = null,
 ) {
     val canSeek get() = !isLive && durationMs > 0
     val blocking get() = error != null || retryIn != null || busy != null
@@ -460,7 +462,8 @@ class PlayerController(
         val generation = startGeneration
         stream = s
         resumePositionMs = startMs
-        _ui.update { it.copy(buffering = true, error = null, retryIn = null, busy = null) }
+        val localPath = if (s.isLocal()) s.url.removePrefix("file://") else null
+        _ui.update { it.copy(buffering = true, error = null, retryIn = null, busy = null, localPath = localPath) }
 
         if (!s.isLocal()) {
             if (!acquireLease(if (casting) "Chromecast" else _ui.value.title)) return

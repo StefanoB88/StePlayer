@@ -400,13 +400,19 @@ final class SectionSearchModel {
     var query = DemoHooks.query ?? ""
     private(set) var results: SmartSearchResults?
     private(set) var loading = false
+    /// The list the results on screen were searched in.
+    @ObservationIgnored private var searchedSource: Int64 = -1
 
     /// While the query is not empty the section shows the search instead of its list.
     var isActive: Bool { !query.trimmed.isEmpty }
 
-    /// Run from `.task(id: query)`: 300 ms debounce, from 2 characters. The previous results stay on screen
-    /// while the next ones load (no blink at every key).
+    /// Run from `.task(id:)` on the query and the active list: 300 ms debounce, from 2 characters. The previous
+    /// results stay on screen while the next ones load (no blink at every key), unless they are another list's.
     func run(_ app: AppModel) async {
+        if app.activeId != searchedSource {
+            searchedSource = app.activeId
+            results = nil
+        }
         let q = query.trimmed
         guard q.count >= 2, app.activeId >= 0 else { results = nil; loading = false; return }
         try? await Task.sleep(for: .milliseconds(300))

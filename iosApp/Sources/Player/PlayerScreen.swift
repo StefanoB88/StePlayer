@@ -21,15 +21,28 @@ struct PlayerScreen: View {
         }
         .task {
             guard vm == nil else { return } // re-appearing must never open a second player
+            #if DEBUG
+            // Development only: `STEPLAYER_DEMO_EPISODES=1` plays the first episode of the first series instead
+            // (with the episodes after it): next-episode checks without touches.
+            var item = item
+            if ProcessInfo.processInfo.environment["STEPLAYER_DEMO_EPISODES"] == "1", vm == nil,
+               let episode = await Self.demoEpisode(app) { item = episode }
+            guard vm == nil else { return }
+            #endif
             let model = PlayerViewModel(item: item, core: app.core, startAt: app.pendingStartAt,
                                         advisorFor: { [app] mode in app.bufferAdvisor(for: mode) })
             app.pendingStartAt = nil
             vm = model
+            UIApplication.shared.isIdleTimerDisabled = model.keepsScreenAwake
             #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = true
             AppDelegate.lockPlayerOrientation() // normally already landscape: AppModel.play rotates first
             #endif
             await model.start()
+        }
+        // Screen on while playing only: paused or on an error screen the device may sleep again. On tvOS too,
+        // where the VLC player (unlike AVPlayerViewController) doesn't hold the screen saver off by itself.
+        .onChange(of: vm?.keepsScreenAwake ?? false) { _, awake in
+            UIApplication.shared.isIdleTimerDisabled = awake
         }
         .onChange(of: vm?.shouldDismiss ?? false) { _, done in
             guard done else { return }
@@ -38,8 +51,8 @@ struct PlayerScreen: View {
         }
         .onDisappear {
             vm?.close()
-            #if os(iOS)
             UIApplication.shared.isIdleTimerDisabled = false
+            #if os(iOS)
             AppDelegate.lockOrientation(.allButUpsideDown, rotateTo: .portrait)
             #endif
         }
@@ -54,12 +67,24 @@ struct PlayerScreen: View {
         dismiss()
     }
 
+    #if DEBUG
+    private static func demoEpisode(_ app: AppModel) async -> PlayItem? {
+        let list = await firstList(app.core.catalog.series(sourceId: app.activeId, categoryId: "__all__", limit: 1, offset: 0), as: Series.self)
+        guard let series = list.first, let detail = try? await app.core.catalog.seriesDetail(series: series),
+              let first = detail.episodes.first else { return nil }
+        return .episode(detail.series, first, all: detail.episodes)
+    }
+    #endif
+
     /// "Perché si blocca?": stop the stream (frees the connection), then open the connection test.
     private func diagnose() {
         let sid = vm?.sourceId ?? app.activeId
         close()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
+            // The test talks to the provider: not before the stream just closed is really gone (VLC closes on
+            // another thread), or it would find the connection still in use.
+            await PlayerViewModel.streamClosed()
             app.open(.connectionTest(sourceId: sid))
         }
     }
@@ -85,6 +110,9 @@ private struct IOSPlayerContent: View {
     @State private var demoPinned = false
     /// Bumped by the ±10 s buttons: a light haptic per tap.
     @State private var skipTaps = 0
+    /// Double tap on the video: the current run of ±10 s taps (shown by `SeekBurstIndicator`).
+    @State private var seekBurst: SeekBurst?
+    @State private var thumbnails = ScrubThumbnails()
 
     private var blocking: Bool { vm.failure != nil || vm.retryCountdown != nil || vm.busy != nil }
     private var avEngine: AVPlayerEngine? { vm.engine as? AVPlayerEngine }
@@ -96,17 +124,26 @@ private struct IOSPlayerContent: View {
                     .id(vm.engineGeneration)
                     .ignoresSafeArea()
             }
-            // Gesture surface: tap toggles controls (or closes the drawer), vertical swipe zaps on live.
-            Color.clear
-                .contentShape(Rectangle())
+            // Gesture surface: tap toggles controls (or closes the drawer), vertical swipe zaps on live, double tap
+            // left/right seeks ∓10 s where seeking is possible (elsewhere the single tap stays immediate).
+            GeometryReader { geo in
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(videoTapGesture(width: geo.size.width))
+                    .gesture(DragGesture(minimumDistance: 30).onEnded { value in
+                        guard vm.isLive, abs(value.translation.height) > abs(value.translation.width), abs(value.translation.height) > 80 else { return }
+                        vm.zap(value.translation.height < 0 ? 1 : -1)
+                    })
+            }
+            .ignoresSafeArea()
+            SeekBurstIndicator(burst: seekBurst)
+                .allowsHitTesting(false)
                 .ignoresSafeArea()
-                .onTapGesture {
-                    if drawerOpen { withAnimation(.easeOut(duration: 0.2)) { drawerOpen = false } } else { toggleControls() }
+                .task(id: seekBurst?.at) {
+                    guard let at = seekBurst?.at else { return }
+                    try? await Task.sleep(for: .seconds(SeekBurst.window + 0.2))
+                    if seekBurst?.at == at { seekBurst = nil }
                 }
-                .gesture(DragGesture(minimumDistance: 30).onEnded { value in
-                    guard vm.isLive, abs(value.translation.height) > abs(value.translation.width), abs(value.translation.height) > 80 else { return }
-                    vm.zap(value.translation.height < 0 ? 1 : -1)
-                })
 
             // Loading: only the spinner. With controls visible the spinner takes the play button's place.
             if vm.spinnerVisible && !blocking && !controlsVisible {
@@ -183,6 +220,8 @@ private struct IOSPlayerContent: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: controlsVisible)
+        // The frame reader opens with the film (not with the controls), so the first drag already has frames.
+        .onChange(of: vm.localFile, initial: true) { _, file in thumbnails.open(file) }
         .animation(.easeOut(duration: 0.2), value: vm.miniGuideVisible)
         .animation(.easeOut(duration: 0.2), value: sheet)
         .task(id: "\(controlsVisible)-\(vm.isPlaying)-\(interaction)-\(sheet != nil)") {
@@ -219,8 +258,88 @@ private struct IOSPlayerContent: View {
             default: break
             }
         }
+        .task {
+            // STEPLAYER_DEMO_SCRIPT="6:zap,0.7:zap,5:toggle,1:seek=-0,3:state": timed player actions, each
+            // "<seconds to wait>:<action>", logged with the player's state (lifecycle checks without touches).
+            // Actions: zap, toggle, seek=<s> (negative: from the end), cancelnext, next, pip, sleep=<minutes>,
+            // close, reopen (close, then the same item again 0.6 s later), state.
+            guard let script = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_SCRIPT"], !Self.demoScriptStarted else { return }
+            Self.demoScriptStarted = true // once per launch: not again in a player reopened by the script
+            let vm = vm, app = app, close = close
+            let pip = { [weak vm] in
+                guard let controller = (vm?.engine as? AVPlayerEngine)?.pipController else { return }
+                controller.startPictureInPicture()
+            }
+            Task { @MainActor in // not the view's task: it goes on after the player is closed
+                for step in script.split(separator: ",") {
+                    let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let wait = Double(parts[0]) else { continue }
+                    try? await Task.sleep(for: .seconds(wait))
+                    let action = parts[1]
+                    switch action.split(separator: "=").first.map(String.init) {
+                    case "zap": vm.zap(1)
+                    case "toggle": vm.togglePlay()
+                    case "seek":
+                        let value = String(action.dropFirst(5))
+                        if let s = Double(value) { vm.seek(to: value.hasPrefix("-") ? vm.duration + s : s) }
+                    case "cancelnext": vm.cancelNextEpisode()
+                    case "next": vm.playNextEpisode()
+                    case "pip": pip()
+                    case "sleep": vm.setSleepTimer(minutes: Int(action.dropFirst(6)))
+                    case "close": close()
+                    case "dtap": burstSeek(forward: action.hasSuffix("right")) // dtap=left|right: one double-tap step
+                    case "scrub": // scrub=<s>: the seek bar held at that position (bubble + preview), as a finger would
+                        if let to = Double(action.dropFirst(6)) { scrub = to; vm.scrub(to: to); thumbnails.request(to) }
+                    case "endscrub": vm.endScrub(at: scrub); scrub = nil; thumbnails.reset()
+                    case "reopen":
+                        let item = vm.item
+                        close()
+                        try? await Task.sleep(for: .milliseconds(600))
+                        app.play(item)
+                    default: break
+                    }
+                    PlaybackErrorText.note("demo \(action): \(vm.demoState)")
+                }
+            }
+        }
         #endif
         .onChange(of: speed) { _, _ in applyVideoSettings() }
+    }
+
+    #if DEBUG
+    private static var demoScriptStarted = false
+    #endif
+
+    private func videoTap() {
+        if drawerOpen { withAnimation(.easeOut(duration: 0.2)) { drawerOpen = false } } else { toggleControls() }
+    }
+
+    /// Double tap on the left 40 % / right 40 %: ∓10 s. Single taps on the same side while the indicator is up add
+    /// 10 s each (YouTube style); any other single tap is the normal one. The middle never seeks. Live channels keep
+    /// the plain tap, without the short wait a double-tap gesture puts on the single tap.
+    private func videoTapGesture(width: CGFloat) -> AnyGesture<Void> {
+        guard canSeek else { return AnyGesture(TapGesture().onEnded { videoTap() }) }
+        func side(_ x: CGFloat) -> Bool? { x < width * 0.4 ? false : (x > width * 0.6 ? true : nil) }
+        func seek(_ forward: Bool) { burstSeek(forward: forward) }
+        return AnyGesture(SpatialTapGesture(count: 2)
+            .onEnded { e in if let s = side(e.location.x) { seek(s) } else { videoTap() } }
+            .exclusively(before: SpatialTapGesture(count: 1).onEnded { e in
+                if let b = seekBurst, Date().timeIntervalSince(b.at) < SeekBurst.window, side(e.location.x) == b.forward {
+                    seek(b.forward)
+                } else {
+                    videoTap()
+                }
+            })
+            .map { _ in () })
+    }
+
+    /// One ±10 s step of a double-tap run: adds to the run while taps keep coming on the same side.
+    private func burstSeek(forward: Bool) {
+        let now = Date()
+        let seconds = seekBurst.map { $0.forward == forward && now.timeIntervalSince($0.at) < SeekBurst.window ? $0.seconds + 10 : 10 } ?? 10
+        vm.seek(by: forward ? 10 : -10)
+        skipTaps += 1
+        seekBurst = SeekBurst(forward: forward, seconds: seconds, at: now)
     }
 
     private func toggleControls() {
@@ -390,8 +509,25 @@ private struct IOSPlayerContent: View {
             VStack(spacing: 2) {
                 SeekBar(value: min(value, total), total: total, enabled: canSeek,
                         // Preview: the video follows the finger, as on Android.
-                        onScrub: { scrub = $0; vm.scrub(to: $0); poke() },
-                        onCommit: { vm.endScrub(at: $0); scrub = nil; poke() })
+                        onScrub: { scrub = $0; vm.scrub(to: $0); thumbnails.request($0); poke() },
+                        onCommit: { vm.endScrub(at: $0); scrub = nil; thumbnails.reset(); poke() })
+                    .overlay(alignment: .topLeading) {
+                        // The bubble over the thumb: a frame of the downloaded file, or just the time when streaming.
+                        if let scrub {
+                            GeometryReader { geo in
+                                // Centred on the thumb (same geometry as SeekBar), kept inside the bar's width.
+                                let centre = (geo.size.width - 4) * min(max(scrub / total, 0), 1) + 2
+                                let x = min(max(centre - ScrubBubble.width / 2, 0), max(0, geo.size.width - ScrubBubble.width))
+                                Color.clear.overlay(alignment: .topLeading) {
+                                    ScrubBubble(image: thumbnails.image, seconds: scrub)
+                                        .frame(width: ScrubBubble.width)
+                                        .alignmentGuide(.top) { $0[.bottom] + 6 } // its bottom 6 pt above the bar
+                                        .alignmentGuide(.leading) { _ in -x }
+                                }
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    }
                 HStack {
                     Text(Fmt.clock(value)).font(AppFont.labelLarge).foregroundStyle(.white).monospacedDigit()
                     Spacer()
@@ -400,7 +536,7 @@ private struct IOSPlayerContent: View {
                 }
             }
             // Controls closed mid-drag (a dialog, PiP...): never leave the player silenced in preview mode.
-            .onDisappear { if scrub != nil || vm.scrubbing { vm.endScrub(at: nil); scrub = nil } }
+            .onDisappear { if scrub != nil || vm.scrubbing { vm.endScrub(at: nil); scrub = nil; thumbnails.reset() } }
         }
     }
 
@@ -527,6 +663,130 @@ private struct BufferingRing: View {
         .padding(-5) // just outside the 76 pt circle
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// One run of ±10 s taps on the same side of the video; taps within `window` of the last one add 10 s each.
+private struct SeekBurst: Equatable {
+    static let window: TimeInterval = 0.8
+    let forward: Bool
+    let seconds: Int
+    let at: Date
+}
+
+/// "« 20 s" on the left / "20 s »" on the right after a double tap, fading out after the last tap.
+private struct SeekBurstIndicator: View {
+    let burst: SeekBurst?
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                side(forward: false).frame(width: geo.size.width * 0.4)
+                Spacer(minLength: 0)
+                side(forward: true).frame(width: geo.size.width * 0.4)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: burst)
+    }
+
+    @ViewBuilder private func side(forward: Bool) -> some View {
+        if let burst, burst.forward == forward {
+            VStack(spacing: 6) {
+                Image(systemName: forward ? "forward.fill" : "backward.fill").font(.system(size: 30, weight: .semibold))
+                Text(forward ? "+ \(burst.seconds) s" : "− \(burst.seconds) s").font(AppFont.titleMedium).monospacedDigit()
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                LinearGradient(colors: forward ? [.clear, .white.opacity(0.16)] : [.white.opacity(0.16), .clear],
+                               startPoint: .leading, endPoint: .trailing)
+            )
+            .clipShape(UnevenRoundedRectangle(cornerRadii: forward
+                ? .init(topLeading: 400, bottomLeading: 400) : .init(bottomTrailing: 400, topTrailing: 400)))
+            .transition(.opacity)
+            .accessibilityHidden(true)
+        } else {
+            Color.clear
+        }
+    }
+}
+
+/// Frames for the seek bar bubble, decoded from the DOWNLOADED file only: streaming providers offer no thumbnail
+/// track and fetching frames over the network would need a second connection (many accounts allow one). Formats
+/// AVFoundation can't open (MKV, AVI) give no frame: the bubble then shows only the time.
+@MainActor @Observable
+final class ScrubThumbnails {
+    private(set) var image: UIImage?
+    @ObservationIgnored private var generator: AVAssetImageGenerator?
+    @ObservationIgnored private var file: URL?
+    @ObservationIgnored private var target: Double?
+    @ObservationIgnored private var working = false
+    /// Bumped by `reset`: a frame decoded for a drag that has ended is dropped.
+    @ObservationIgnored private var session = 0
+
+    func open(_ file: URL?) {
+        guard file != self.file else { return }
+        self.file = file
+        reset()
+        generator?.cancelAllCGImageGeneration()
+        generator = file.map { url in
+            let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            g.appliesPreferredTrackTransform = true
+            g.maximumSize = CGSize(width: ScrubBubble.width * 2, height: ScrubBubble.width * 2 * 9 / 16)
+            // Nearest key frame within 2 s: fast enough to follow the finger.
+            g.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
+            g.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+            return g
+        }
+        // Warm-up: the first frame also loads the file's tracks (the slow part), so the first drag shows a frame at once.
+        if let generator { Task { _ = try? await generator.image(at: .zero) } }
+    }
+
+    /// Newest position wins: while a frame is being decoded only the latest request waits (no backlog on a fast drag).
+    func request(_ seconds: Double) {
+        guard generator != nil else { return }
+        target = seconds
+        guard !working else { return }
+        working = true
+        Task { await drain() }
+    }
+
+    func reset() {
+        target = nil
+        image = nil
+        session += 1
+    }
+
+    private func drain() async {
+        defer { working = false }
+        while let generator, let seconds = target {
+            target = nil
+            let current = session
+            let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+            guard let frame = try? await generator.image(at: time).image else { continue }
+            if session == current { image = UIImage(cgImage: frame) }
+        }
+    }
+}
+
+/// The bubble above the seek bar's thumb while dragging.
+private struct ScrubBubble: View {
+    static let width: CGFloat = 168
+    let image: UIImage?
+    let seconds: Double
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(16 / 9, contentMode: .fill)
+                    .frame(width: Self.width, height: Self.width * 9 / 16)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white, lineWidth: 2))
+            }
+            Text(Fmt.clock(seconds)).font(AppFont.labelLarge).monospacedDigit().foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
     }
 }
 

@@ -41,6 +41,12 @@ struct UpdateOffer: Equatable {
     let storeURL: URL
 }
 
+/// An edited list was saved but its re-sync failed: the message is shown in the edit form.
+struct ListSyncError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 /// App-wide state: owns the Kotlin core and the list lifecycle.
 @MainActor
 @Observable
@@ -75,6 +81,9 @@ final class AppModel {
     /// Short message shown over the UI (e.g. "Timer di spegnimento terminato").
     var toast: String?
     var remindersEnabled = true
+    /// The user refused notifications to the app in the system settings: the expiry reminders can't be delivered
+    /// (Settings says so). Always false on tvOS, which has no notifications.
+    var notificationsDenied = false
     /// Selected bottom-bar / rail tab and the pushed full-screen routes (Android nav graph).
     var tab: AppTab = .home
     var path: [Route] = []
@@ -205,6 +214,26 @@ final class AppModel {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 if let id = active?.id { await syncNow(id, blocking: false) }
             }
+            // `STEPLAYER_DEMO_DOWNLOAD_MOVIE=<n>` downloads the n-th film (0-based), then plays the downloaded file
+            // (seek preview from local frames).
+            if let n = env["STEPLAYER_DEMO_DOWNLOAD_MOVIE"].flatMap(Int64.init) {
+                while phase != .ready { try? await Task.sleep(nanoseconds: 300_000_000) }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                guard let id = active?.id else { return }
+                demoSubscription = observeList(core.catalog.movies(sourceId: id, categoryId: "__all__", limit: 1, offset: n), as: Movie.self) { [weak self] l in
+                    guard let self, let m = l.first, self.demoSubscription != nil else { return }
+                    self.demoSubscription = nil
+                    Task { @MainActor in
+                        guard let did = try? await self.core.downloads.downloadMovie(movie: m) else { return }
+                        for _ in 0..<120 {
+                            let d = await firstList(self.core.downloads.observe(id: did), as: Download.self).first
+                            if d?.status == .completed { self.play(.movie(m)); return }
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                    }
+                }
+                return
+            }
             // `STEPLAYER_DEMO_AUTOPLAY_MOVIE=<n>` plays the n-th film (0-based): engine routing checks.
             if let n = env["STEPLAYER_DEMO_AUTOPLAY_MOVIE"].flatMap(Int64.init) {
                 while phase != .ready { try? await Task.sleep(nanoseconds: 300_000_000) }
@@ -239,6 +268,10 @@ final class AppModel {
         subscriptions.append(observeList(core.sources.sources, as: Source.self) { [weak self] list in
             guard let self else { return }
             self.sources = list
+            #if os(tvOS)
+            // The system emptied the database: the lists are being re-created from the Keychain backup.
+            if self.mirrorLists(list) { return }
+            #endif
             if list.isEmpty {
                 self.phase = .onboarding
             } else if self.phase == .launching {
@@ -252,7 +285,9 @@ final class AppModel {
             let previous = self.active?.id
             self.active = source.id >= 0 ? source : nil
             if let s = self.active, previous != s.id {
-                if s.lastSyncAt == nil && !self.isSyncing {
+                if s.lastSyncAt == nil {
+                    // Never synced: the blocking first sync. It waits for a sync that is already running;
+                    // skipping it then left the "Preparazione della libreria" screen up forever.
                     Task { await self.syncNow(s.id, blocking: true) }
                 } else {
                     Task { try? await self.core.sync.syncIfStale(sourceId: s.id, maxAgeMs: 12 * 3600 * 1000) }
@@ -269,7 +304,10 @@ final class AppModel {
             self?.remindersEnabled = value.boolValue
         })
         #if os(iOS)
-        Task { await downloadEngine.restorePending() }
+        Task {
+            await downloadEngine.restorePending()
+            await downloadEngine.sweepOrphans()
+        }
         #endif
         startAccountRefresh()
         #if os(iOS)
@@ -288,7 +326,12 @@ final class AppModel {
     private func startAccountRefresh() {
         let nc = NotificationCenter.default
         lifecycleObservers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.accountRefreshTick(); self?.armAccountTimer() }
+            MainActor.assumeIsolated {
+                self?.accountRefreshTick()
+                self?.armAccountTimer()
+                // Back from the system settings: the notification permission may have changed.
+                self?.rescheduleReminders()
+            }
         })
         lifecycleObservers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.accountTimer?.invalidate(); self?.accountTimer = nil }
@@ -342,11 +385,13 @@ final class AppModel {
 
     /// Validates, stores and syncs a new list. Throws with a readable message.
     func addSource(_ input: SourceInput) async throws {
-        _ = try await core.sources.add(input: input)
-        // The new list becomes active; the activeSource observer starts its first sync.
+        let id = try await core.sources.add(input: input).int64Value
+        // The new list becomes active. Its first sync is started here and by the activeSource observer
+        // (the second request joins the first): leaving the sync screen must not depend on a flow emission.
         syncError = nil
         syncProgress = 0
         phase = .syncing
+        Task { await syncNow(id, blocking: true) }
     }
 
     /// A list arrived from the phone (QR pairing): show the first-sync screen.
@@ -356,16 +401,29 @@ final class AppModel {
         phase = .syncing
         Task {
             await activate(id)
-            if active?.id == id, active?.lastSyncAt == nil, !isSyncing { await syncNow(id, blocking: true) }
+            await syncNow(id, blocking: true) // joins the one started by the activeSource observer, if any
         }
     }
 
+    /// Saves an edited list and syncs it. Throws if the list can't be saved, or (saved) if the sync fails.
     func updateSource(_ id: Int64, _ input: SourceInput) async throws {
         try await core.sources.update(id: id, input: input)
+        #if os(tvOS)
+        _ = mirrorLists(sources) // a new password alone doesn't change the lists flow
+        #endif
+        // A sync started before the edit may still be running with the old data: let it end, then sync the
+        // edited list (`syncNow` would just return while another sync is running).
+        while isSyncing { try? await Task.sleep(for: .milliseconds(200)) }
         await syncNow(id, blocking: false)
+        if let error = syncError {
+            throw ListSyncError(message: "Lista salvata, ma l'aggiornamento non è riuscito: \(error)")
+        }
     }
 
     func deleteSource(_ id: Int64) async {
+        // The list's downloads go away with it in the database: cancel their transfers and delete their
+        // files first, or they would stay on the device with nothing left to remove them.
+        try? await core.downloads.deleteForSource(sourceId: id)
         try? await core.sources.delete(id: id)
     }
 
@@ -373,12 +431,24 @@ final class AppModel {
         _ = try? await core.sources.setActive(sourceId: id)
     }
 
-    /// Full sync. When `blocking`, the full-screen progress is shown (first sync).
+    /// Lists whose blocking first sync is waiting or running: another request for the same list joins it.
+    @ObservationIgnored private var firstSyncs: Set<Int64> = []
+
+    /// Full sync. When `blocking`, the full-screen progress is shown (first sync) and the call always ends
+    /// with that screen left (`.ready`) or showing the error with "Riprova" / "Continua comunque": it waits
+    /// for a sync that is already running instead of returning with the screen still up.
     func syncNow(_ id: Int64, blocking: Bool) async {
-        guard !isSyncing else { return }
+        if blocking {
+            phase = .syncing
+            guard firstSyncs.insert(id).inserted else { return }
+            syncError = nil
+            while isSyncing { try? await Task.sleep(for: .milliseconds(200)) }
+        } else {
+            guard !isSyncing else { return }
+        }
+        defer { if blocking { firstSyncs.remove(id) } }
         isSyncing = true
         syncError = nil
-        if blocking { phase = .syncing }
         do {
             try await core.sync.sync(sourceId: id)
             if blocking { phase = .ready }
@@ -588,19 +658,76 @@ final class AppModel {
 
     @ObservationIgnored private var rescheduleTask: Task<Void, Never>?
 
-    func rescheduleReminders() {
+    /// Set by a request that may show the system permission prompt, until a reschedule has run with it.
+    @ObservationIgnored private var mayAskForNotifications = false
+
+    /// `mayAsk`: the user has just turned the reminders on, a good moment for the permission prompt.
+    func rescheduleReminders(mayAsk: Bool = false) {
+        if mayAsk { mayAskForNotifications = true }
         rescheduleTask?.cancel()
         rescheduleTask = Task {
             try? await Task.sleep(for: .milliseconds(400)) // coalesce bursts of updates
             guard !Task.isCancelled else { return }
-            await ExpiryReminderScheduler.reschedule(core: core, sources: sources)
+            let ask = mayAskForNotifications
+            mayAskForNotifications = false
+            notificationsDenied = await ExpiryReminderScheduler.reschedule(core: core, sources: sources, mayAsk: ask)
         }
     }
 
     func setRemindersEnabled(_ value: Bool) async {
         _ = try? await core.reminders.setEnabled(value: value)
-        rescheduleReminders()
+        rescheduleReminders(mayAsk: value)
     }
+
+    // MARK: - Backup of the lists (tvOS)
+
+    #if os(tvOS)
+    // tvOS only lets apps write to Library/Caches, which the system may empty when the Apple TV runs short of
+    // space: the database (lists, favourites, progress) can vanish between two launches. The list definitions
+    // are therefore mirrored in the Keychain, which is not purged (and is the right place for them: the
+    // addresses can contain credentials). When the database comes up with no lists and a backup exists, the
+    // lists are re-created and the normal first sync runs. Only the lists come back: favourites, watch
+    // progress, hidden categories and player settings went with the database.
+    private static let listBackupKey = "lists.backup"
+    @ObservationIgnored private let backupStore = KeychainCredentialStore()
+    @ObservationIgnored private var backupChecked = false
+    @ObservationIgnored private var lastBackup: String?
+    @ObservationIgnored private var backupTask: Task<Void, Never>?
+
+    /// Called with every emission of the saved lists. Returns true while a restore is running: the caller
+    /// then stays on the launch screen until the restored lists arrive.
+    private func mirrorLists(_ list: [Source]) -> Bool {
+        let first = !backupChecked
+        backupChecked = true
+        if first, list.isEmpty {
+            // Only for an app that was already set up. After a reinstall (the Keychain survives it, the
+            // preferences don't) the user starts from the welcome screen and the old backup is dropped.
+            guard UserDefaults.standard.bool(forKey: "legalAccepted") else {
+                backupStore.delete(key: Self.listBackupKey)
+                return false
+            }
+            guard let backup = backupStore.load(key: Self.listBackupKey), !backup.isEmpty else { return false }
+            Task {
+                let restored = (try? await core.sources.restoreBackup(json: backup))?.intValue ?? 0
+                // Nothing usable in it: onboarding, as without a backup. Otherwise the lists flow emits them.
+                if restored == 0, sources.isEmpty { phase = .onboarding }
+            }
+            return true
+        }
+        // Keep the backup in step with the lists (added, edited, deleted; no lists left clears it).
+        backupTask?.cancel()
+        backupTask = Task {
+            guard let backup = try? await core.sources.exportBackup(), !Task.isCancelled, backup != lastBackup else { return }
+            if backup.isEmpty {
+                backupStore.delete(key: Self.listBackupKey)
+            } else {
+                backupStore.save(key: Self.listBackupKey, value: backup)
+            }
+            lastBackup = backup
+        }
+        return false
+    }
+    #endif
 }
 
 /// Development-only switches read from the environment (never active in release builds).

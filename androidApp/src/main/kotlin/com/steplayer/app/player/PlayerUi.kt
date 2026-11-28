@@ -1,5 +1,10 @@
 package com.steplayer.app.player
 
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.statusBarsPadding
 import com.steplayer.shared.settings.SubtitleBackground
 import com.steplayer.shared.settings.SubtitleColor
@@ -153,6 +158,10 @@ fun PlayerScreen(
         }
     }
 
+    var seekBurst by remember { mutableStateOf<SeekBurst?>(null) }
+    val drawerOpen by rememberUpdatedState(ui.drawerOpen)
+    val onVideoTap = remember(controller) { { if (drawerOpen) controller.setDrawer(false) else controller.toggleControls() } }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         // Plain values, so the view is only touched when one of them really changes.
         val generation = ui.playerGeneration
@@ -187,10 +196,17 @@ fun PlayerScreen(
                     onVideoBounds(android.graphics.Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()))
                 }
                 .then(if (ui.isLive && !isTv) Modifier.verticalSwipeToZap(controller) else Modifier)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    if (ui.drawerOpen) controller.setDrawer(false) else controller.toggleControls()
-                },
+                .then(
+                    // Phones/tablets with a seekable item: double tap left/right = ∓10 s. Elsewhere (TV remote,
+                    // live channels) the plain tap, without the double-tap wait.
+                    if (!isTv && ui.canSeek) {
+                        Modifier.doubleTapToSeek(controller, burst = { seekBurst }, onBurst = { seekBurst = it }, onTap = onVideoTap)
+                    } else {
+                        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onVideoTap() }
+                    },
+                ),
         )
+        if (!isTv && !ui.inPip) SeekBurstIndicator(seekBurst, onDone = { seekBurst = null })
 
         if (ui.castDevice != null) CastingOverlay(ui)
 
@@ -487,27 +503,48 @@ private fun SeekBar(ui: PlayerUiState, controller: PlayerController) {
     val value = if (dragging) dragValue else position.positionMs.toFloat() / duration
     // Controls closed mid-drag (e.g. a dialog appeared): never leave the player stuck in scrubbing mode.
     DisposableEffect(Unit) { onDispose { controller.endScrub(null) } }
-    Slider(
-        value = value.coerceIn(0f, 1f),
-        onValueChange = {
-            dragging = true
-            dragValue = it
-            controller.showControls()
-            // Preview: the video follows the finger (or the D-pad on TV).
-            controller.scrub((it * duration).toLong())
-        },
-        onValueChangeFinished = {
-            controller.endScrub((dragValue * duration).toLong())
-            dragging = false
-        },
-        enabled = ui.canSeek,
-        colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = Palette.Accent,
-            inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-        ),
-        modifier = Modifier.fillMaxWidth().focusHighlight(RoundedCornerShape(50), 1.0f),
-    )
+    // Downloads: frames of the file above the thumb; streaming: only the time (see SeekExtras.kt).
+    val preview = rememberScrubPreview(ui.localPath, ui.durationMs) { if (dragging) dragValue else null }
+    var barWidth by remember { mutableIntStateOf(0) }
+    val thumbInset = with(LocalDensity.current) { 10.dp.roundToPx() }
+    Box(Modifier.fillMaxWidth().onSizeChanged { barWidth = it.width }) {
+        Slider(
+            value = value.coerceIn(0f, 1f),
+            onValueChange = {
+                dragging = true
+                dragValue = it
+                controller.showControls()
+                // Preview: the video follows the finger (or the D-pad on TV).
+                controller.scrub((it * duration).toLong())
+            },
+            onValueChangeFinished = {
+                controller.endScrub((dragValue * duration).toLong())
+                dragging = false
+            },
+            enabled = ui.canSeek,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Palette.Accent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+            ),
+            modifier = Modifier.fillMaxWidth().focusHighlight(RoundedCornerShape(50), 1.0f),
+        )
+        if (dragging) {
+            ScrubBubble(
+                image = if (ui.localPath != null) preview.image else null,
+                timeMs = (dragValue * duration).toLong(),
+                // Takes no room in the layout (the bar must not move while dragging): placed above it, centred over
+                // the thumb (the track is inset by half a thumb) and kept within the bar's width.
+                modifier = Modifier.layout { measurable, _ ->
+                    val bubble = measurable.measure(Constraints())
+                    layout(0, 0) {
+                        val x = thumbInset + dragValue.coerceIn(0f, 1f) * (barWidth - 2 * thumbInset) - bubble.width / 2
+                        bubble.place(x.toInt().coerceIn(0, (barWidth - bubble.width).coerceAtLeast(0)), -bubble.height)
+                    }
+                },
+            )
+        }
+    }
     Row {
         Text(Format.duration(if (dragging) (dragValue * duration).toLong() else position.positionMs), style = MaterialTheme.typography.labelLarge, color = Color.White)
         Spacer(Modifier.weight(1f))

@@ -400,8 +400,15 @@ insertDownload:
 INSERT OR REPLACE INTO download(id, source_id, type, item_id, parent_id, title, subtitle, image, extension, status, file_path, bytes_downloaded, total_bytes, error, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Engine callbacks only touch a download that is still wanted (waiting or running): a progress tick that
+-- arrives after "pause" must not turn a paused download back into a running one.
 updateDownloadProgress:
-UPDATE download SET status = ?, bytes_downloaded = ?, total_bytes = ?, updated_at = ? WHERE id = ?;
+UPDATE download SET status = ?, bytes_downloaded = ?, total_bytes = ?, updated_at = ?
+WHERE id = ? AND status IN ('QUEUED', 'RUNNING');
+
+requeueDownload:
+UPDATE download SET status = 'QUEUED', error = NULL, updated_at = ?
+WHERE id = ? AND status IN ('QUEUED', 'RUNNING');
 
 updateDownloadStatus:
 UPDATE download SET status = ?, error = ?, updated_at = ? WHERE id = ?;

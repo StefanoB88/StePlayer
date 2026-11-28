@@ -1,4 +1,6 @@
 #if os(iOS)
+import MetricKit
+import os
 import UIKit
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
@@ -6,6 +8,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     static var orientationLock: UIInterfaceOrientationMask = .allButUpsideDown
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        DiagnosticsRecorder.shared.start()
         KeyboardDismiss.install()
         // Scrolling a list/scroll view also lowers the keyboard (e.g. scrolling search results).
         UIScrollView.appearance().keyboardDismissMode = .onDrag
@@ -87,6 +90,41 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             vc = current.presentedViewController
         }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation ?? mask)) { _ in }
+    }
+}
+
+/// Crash and hang diagnostics with Apple's MetricKit only: nothing is sent anywhere. iOS hands over the
+/// diagnostic reports of earlier runs (crashes, hangs, CPU and disk-write exceptions); each one is written
+/// as JSON to Library/Caches/Diagnostics (the newest ten are kept) and summarised in one log line, so a
+/// problem seen on a device can be read later from the app container or the Console. iOS only: tvOS has no
+/// MetricKit.
+final class DiagnosticsRecorder: NSObject, MXMetricManagerSubscriber {
+    static let shared = DiagnosticsRecorder()
+    private static let keep = 10
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.steplayer.app", category: "diagnostics")
+
+    func start() { MXMetricManager.shared.add(self) }
+
+    /// Called by the system on a background queue.
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let folder = caches.appendingPathComponent("Diagnostics", isDirectory: true)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The names sort by arrival (seconds since 1970, then the position in this delivery): the cap below
+        // needs no file dates.
+        let stamp = Int(Date().timeIntervalSince1970)
+        for (index, payload) in payloads.enumerated() {
+            let name = String(format: "diagnostics-%010d-%02d.json", stamp, index)
+            let crashes = payload.crashDiagnostics?.count ?? 0
+            let hangs = payload.hangDiagnostics?.count ?? 0
+            let cpu = payload.cpuExceptionDiagnostics?.count ?? 0
+            let disk = payload.diskWriteExceptionDiagnostics?.count ?? 0
+            log.notice("MetricKit diagnostics: \(crashes) crashes, \(hangs) hangs, \(cpu) CPU exceptions, \(disk) disk-write exceptions (\(name, privacy: .public))")
+            try? payload.jsonRepresentation().write(to: folder.appendingPathComponent(name), options: .atomic)
+        }
+        let saved = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
+        for old in saved.dropLast(Self.keep) { try? fm.removeItem(at: folder.appendingPathComponent(old)) }
     }
 }
 #endif

@@ -30,7 +30,10 @@ final class ImagePipeline: @unchecked Sendable {
         memory.totalCostLimit = 96 * 1024 * 1024
         let config = URLSessionConfiguration.default
         // Decoded bitmaps live in `memory`; the URL cache only needs a small RAM share (disk does the work).
-        config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
+        // tvOS: a smaller disk share. Everything the app stores there is in purgeable Caches, the database
+        // included, and the system empties it when the Apple TV runs short of space.
+        let diskMB = Theme.isTV ? 128 : 512
+        config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: diskMB * 1024 * 1024)
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.timeoutIntervalForRequest = 20
         config.httpMaximumConnectionsPerHost = 6
@@ -112,7 +115,8 @@ final class ImagePipeline: @unchecked Sendable {
             memory.setObject(image, forKey: k, cost: Self.cost(of: image))
             return image
         } catch {
-            if !Self.isCancellation(error) { markFailed(urlString) }
+            // Offline, timeout, server in trouble (or cancelled): not remembered as a broken URL. Being offline
+            // for a moment must not leave the posters blank for minutes: the next time the cell shows, it retries.
             return nil
         }
     }
@@ -121,11 +125,16 @@ final class ImagePipeline: @unchecked Sendable {
         error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
-    /// nil = HTTP error or undecodable data; throws on transport errors and cancellation.
+    /// nil = the URL itself is no good (HTTP 4xx, undecodable data); throws on what may work next time
+    /// (transport errors, 5xx, "too many requests") and on cancellation.
     private func fetch(_ url: URL, px: Int) async throws -> UIImage? {
         let (data, response) = try await session.data(from: url)
         try Task.checkCancellation()
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            let broken = (400..<500).contains(http.statusCode) && http.statusCode != 408 && http.statusCode != 429
+            if broken { return nil }
+            throw URLError(.badServerResponse)
+        }
         return Self.downsample(data, maxPixel: CGFloat(px))
     }
 

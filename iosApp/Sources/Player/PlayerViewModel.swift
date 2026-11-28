@@ -69,6 +69,8 @@ final class PlayerViewModel {
     @ObservationIgnored private var lastSave = Date.distantPast
     @ObservationIgnored private var lastEpgReload = Date.distantPast
     @ObservationIgnored private var currentStream: PlayableStream?
+    /// The downloaded file being played (nil = streaming): the seek bar previews its frames.
+    private(set) var localFile: URL?
     @ObservationIgnored private var forceVLC = false
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
@@ -90,10 +92,23 @@ final class PlayerViewModel {
     /// this the position jumped back for a moment, and a second ±10 s counted from the old position).
     @ObservationIgnored private var seekTarget: (seconds: Double, at: Date)?
     @ObservationIgnored private var spinnerTask: Task<Void, Never>?
-    /// Completes when the previous engine has really closed its stream and its lease was released.
-    @ObservationIgnored private var teardownDone: Task<Void, Never>?
+    /// Completes when the previous engine has really closed its stream and its lease was released. One for the
+    /// whole app: a player opened right after another one was closed waits for that one's stream too (the
+    /// provider would see two connections while VLC is still closing the first).
+    private static var teardownDone: Task<Void, Never>?
     @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var suspendedInBackground = false
+    /// The film was paused when the app went to background: it comes back paused, not playing. Since the screen may
+    /// now dim while paused, an auto-lock is enough to get here.
+    @ObservationIgnored private var reopenPaused = false
+    /// "Annulla" on the next-episode prompt: declined for this episode (the tick used to bring the prompt back a
+    /// second later, and the next episode started anyway).
+    @ObservationIgnored private var nextEpisodeDeclined = false
+    /// The current item has played to its end (only the next-episode prompt keeps the player open).
+    @ObservationIgnored private var itemEnded = false
+    /// AVPlayer couldn't play this live channel and VLC is trying: its source goes to `vlcLiveSources` once VLC
+    /// has really played it (a channel that is simply offline must not move the whole list to VLC).
+    @ObservationIgnored private var vlcLiveUnproven = false
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var zapper: ChannelZapper?
     @ObservationIgnored private var miniGuideTask: Task<Void, Never>?
@@ -145,6 +160,10 @@ final class PlayerViewModel {
     // MARK: Derived
 
     var isLive: Bool { if case .live = item { return true } else { return false } }
+
+    /// The screen is kept on only while something is meant to be playing: not while paused, nor on an error or
+    /// "connection busy" screen (it used to stay on for as long as the player was open).
+    var keepsScreenAwake: Bool { isPlaying && failure == nil && busy == nil }
 
     var title: String {
         switch item {
@@ -203,6 +222,7 @@ final class PlayerViewModel {
         isPlaying = true
         externalChangeSince = nil
         seekTarget = nil
+        itemEnded = false
         nextEpisodeCountdown = nil
         countdownTask?.cancel()
         startTimer()
@@ -221,11 +241,14 @@ final class PlayerViewModel {
             guard token == startToken, !isClosed else { return }
             let isLocal = stream.url.hasPrefix("file://")
             // Rule: the previous stream must be really closed (and its lease released) before a new acquire.
-            if let pending = teardownDone { await pending.value }
-            guard token == startToken, !isClosed else { return }
+            if let pending = Self.teardownDone { await pending.value }
+            guard token == startToken, !isClosed else {
+                PlaybackErrorText.note("start superseded while the previous stream was closing: not opened")
+                return
+            }
             if !isLocal {
                 let result = try await core.playback.connections.acquirePlayback(sourceId: sourceId, label: title) { [weak self] in
-                    Self.onMain { self?.revokedByAnotherPlayer() }
+                    Self.onMain { self?.revokedByAnotherPlayer(acquiredBy: token) }
                 }
                 if let granted = result as? AcquireResultGranted {
                     guard token == startToken, !isClosed else { granted.lease.release(); return }
@@ -289,6 +312,24 @@ final class PlayerViewModel {
         }
     }
 
+    #if DEBUG
+    /// Development only: the player's state in one line, for `STEPLAYER_DEMO_SCRIPT` (see PlayerScreen).
+    var demoState: String {
+        var pip = "false"
+        #if os(iOS)
+        if let av = engine as? AVPlayerEngine {
+            pip = av.isPictureInPictureActive ? "true" : (av.pipController == nil ? "unsupported" : "false(possible=\(av.pipController?.isPictureInPicturePossible ?? false))")
+        }
+        #endif
+        let kind = engine == nil ? "none" : (engine is AVPlayerEngine ? "AVPlayer" : "VLC")
+        return String(format: "t=%.1f/%.1f", currentTime, duration)
+            + " engine=\(kind)#\(engineGeneration) playing=\(isPlaying) enginePlaying=\(engine?.isPlaying ?? false)"
+            + " lease=\(lease != nil) starting=\(isStarting) failure=\(failure?.title ?? "-") retry=\(retryCountdown.map(String.init) ?? "-")"
+            + " next=\(nextEpisodeCountdown.map(String.init) ?? "-") declined=\(nextEpisodeDeclined) pip=\(pip)"
+            + " awake=\(UIApplication.shared.isIdleTimerDisabled) closed=\(isClosed) dismiss=\(shouldDismiss) title=\(title)"
+    }
+    #endif
+
     /// The provider answered with an HTML/JSON/text page instead of the video: same path as a playback failure
     /// (tear down and free the connection first, then ask the server what's wrong).
     private func failForServerErrorPage(token: Int) async {
@@ -306,10 +347,13 @@ final class PlayerViewModel {
     /// When the engine closes asynchronously (VLC), the lease is released once the stream is really gone
     /// (at most 5 s later) and the next `start()` waits for that before acquiring a new one.
     private func teardown() {
+        // The track lists and the automatic selection belong to the stream being closed: a selection still
+        // running must not act on it afterwards (it could reopen the stream after a teardown in background).
+        tracksTask?.cancel()
         let pending = engine?.stopAndWait()
         if let pending, let lease {
             self.lease = nil
-            teardownDone = Task {
+            Self.teardownDone = Task {
                 await Self.waitAtMost(pending, seconds: 5)
                 lease.release()
             }
@@ -318,6 +362,12 @@ final class PlayerViewModel {
         }
         watchdog.reset()
         healthySince = nil
+    }
+
+    /// Returns once the stream of a player that was just closed is really gone (at most 5 s): whatever talks to
+    /// the provider next (the connection test) must not find its connection still open.
+    static func streamClosed() async {
+        await teardownDone?.value
     }
 
     private static func waitAtMost(_ task: Task<Void, Never>, seconds: Double) async {
@@ -409,7 +459,10 @@ final class PlayerViewModel {
         lifecycleObservers = []
     }
 
-    private func revokedByAnotherPlayer() {
+    private func revokedByAnotherPlayer(acquiredBy token: Int) {
+        // The lease of a start that was already superseded (a zap, a retry, the background): that start gives it
+        // back by itself, and the one revoking it may be this player's own next start. Nothing to close.
+        guard token == startToken else { return }
         // Another playback took the connection: shut down synchronously and leave.
         lease = nil
         engine?.stop()
@@ -441,6 +494,8 @@ final class PlayerViewModel {
 
     private func open(_ stream: PlayableStream, startAt: Double) {
         currentStream = stream
+        let file = stream.url.hasPrefix("file://") ? PlaybackURL.make(stream.url) : nil
+        if localFile != file { localFile = file }
         let needsDelays = audioDelayMs != 0 || subtitleDelayMs != 0
         // Live / catch-up without an extension ("http://host/user/pass/123", typical of M3U lists) is almost always
         // raw MPEG-TS, which AVPlayer can't open over HTTP: VLC recognises the format by itself (like ExoPlayer).
@@ -449,9 +504,23 @@ final class PlayerViewModel {
         let liveNeedsVLC = isLive && Self.vlcLiveSources.contains(sourceId)
         var wantsVLC = forceVLC || EngineRouting.prefersVLC(stream.container)
             || (VLCSupport.isAvailable && (needsDelays || unknownLive || liveNeedsVLC))
+        // Picture in Picture runs on the layer of the AVPlayer engine it was started on.
+        #if os(iOS)
+        let pipActive = (engine as? AVPlayerEngine).flatMap { $0.isPictureInPictureActive ? $0 : nil }
+        #else
+        let pipActive: AVPlayerEngine? = nil
+        #endif
+        #if DEBUG
+        // Development only: `STEPLAYER_DEMO_REUSE_ENGINE=1` reuses the AVPlayer engine as Picture in Picture does
+        // (the simulator has no PiP): retries and next episodes on the same engine.
+        let pipEngine = pipActive ?? (ProcessInfo.processInfo.environment["STEPLAYER_DEMO_REUSE_ENGINE"] == "1" ? engine as? AVPlayerEngine : nil)
+        #else
+        let pipEngine = pipActive
+        #endif
         // A channel seen before in this session whose audio in the preferred language is a stream AVPlayer can't
         // reach (muxed in the HLS segments): VLC right away, instead of starting AVPlayer and switching.
-        if !wantsVLC, VLCSupport.isAvailable, !audioSwitchFailed, !manualAudio, chosenAudio == nil, let settings,
+        // Not during Picture in Picture, which only AVPlayer has (same rule as `canLeaveAVPlayer`).
+        if !wantsVLC, VLCSupport.isAvailable, pipEngine == nil, !audioSwitchFailed, !manualAudio, chosenAudio == nil, let settings,
            let known = PlaybackURL.make(stream.url).flatMap({ MuxedAudioProbe.cached($0.absoluteString) }), known.count > 1,
            let pick = Tracks.shared.pickAudio(tracks: known, settings: settings, deviceLanguages: Locale.preferredLanguages),
            pick.id != known[0].id, Tracks.shared.languageOf(track: known[0]) != nil {
@@ -463,6 +532,16 @@ final class PlayerViewModel {
         // Development only: `STEPLAYER_DEMO_FORCE_VLC=1` proves the VLC engine on the simulator.
         if ProcessInfo.processInfo.environment["STEPLAYER_DEMO_FORCE_VLC"] == "1" { wantsVLC = true }
         #endif
+        #if os(iOS)
+        if wantsVLC, VLCSupport.isAvailable, pipEngine != nil, UIApplication.shared.applicationState == .background {
+            // Only VLC can play this one, and VLC has no Picture in Picture: opened now, with the app in background,
+            // nobody would see it. It opens when the app is back, like any stream suspended in background.
+            PlaybackErrorText.note("Picture in Picture in background, the stream needs VLC: it opens when the app is back")
+            releaseLease()
+            suspendedInBackground = true
+            return
+        }
+        #endif
         let newEngine: PlayerEngine
         var s = stream
         if wantsVLC, let vlc = VLCSupport.makeEngine() {
@@ -470,10 +549,13 @@ final class PlayerViewModel {
             s = EngineRouting.tsVariant(of: stream) ?? stream // VLC plays live as MPEG-TS, the format Android uses
         } else {
             if wantsVLC { s = EngineRouting.hlsVariant(of: stream) ?? stream }
-            newEngine = AVPlayerEngine()
+            // The engine Picture in Picture is running on gets the new stream (a retry, the next episode): a new
+            // engine would leave the PiP window on a dead player, and this stream playing where nobody sees it.
+            if pipEngine != nil { PlaybackErrorText.note("Picture in Picture active: the same AVPlayer engine gets the new stream") }
+            newEngine = pipEngine ?? AVPlayerEngine()
         }
         // Callbacks from an engine that was already replaced (fast zapping, retries) are ignored.
-        engineGeneration += 1
+        if newEngine !== engine { engineGeneration += 1 }
         let gen = engineGeneration
         newEngine.onError = { [weak self] f in
             guard let self, self.engineGeneration == gen, !self.isClosed else { return }
@@ -536,7 +618,7 @@ final class PlayerViewModel {
         if shouldTryVLC(f) {
             PlaybackErrorText.record(PlaybackErrorText.code(f.nsError) ?? f.message, context: "AVPlayer failed, trying VLC")
             forceVLC = true
-            if isLive && (f.unsupported || f.httpStatus == 404) { Self.vlcLiveSources.insert(sourceId) }
+            if isLive && (f.unsupported || f.httpStatus == 404) { vlcLiveUnproven = true }
             Task { await start() }
             return
         }
@@ -649,10 +731,20 @@ final class PlayerViewModel {
     }
 
     private func handleEnded() {
+        if isLive {
+            // A live stream has no end: the server closed it (channel down, the provider's "limit reached" clip).
+            // AVPlayer just stops on its last frame, so it goes the way of any other failure: close, then retry.
+            PlaybackErrorText.note("live stream ended by the server: reconnecting")
+            handleFailure(EngineFailure(message: "La trasmissione si è interrotta"))
+            return
+        }
         saveProgress(finished: true)
-        if nextEpisode != nil {
+        itemEnded = true
+        PlaybackErrorText.note("playback ended")
+        if nextEpisode != nil, !nextEpisodeDeclined {
             startNextEpisodeCountdown()
-        } else if !isLive {
+        } else {
+            // Also an episode whose prompt was declined: over like a film, not left on its last frame.
             teardown()
             shouldDismiss = true
         }
@@ -709,6 +801,7 @@ final class PlayerViewModel {
         interaction()
         let target = duration > 0 ? min(max(0, seconds), duration - 1) : max(0, seconds)
         engine?.seek(to: target)
+        itemEnded = false // moved back from the end: it is playing again
         currentTime = target
         seekTarget = (target, Date())
         lastTransportAction = Date()
@@ -757,8 +850,16 @@ final class PlayerViewModel {
         cancelPendingRetry()
         retryPolicy.reset()
         forceVLC = false
+        vlcLiveUnproven = false
         resetTrackChoices()
         resumeAt = nil
+        // A start still in flight for the previous channel (waiting for VLC to close, for the lease) must not open
+        // its stream: every channel zapped through used to be opened and closed. The stream on screen closes now,
+        // so the provider sees its connection gone before the next one is opened.
+        startToken += 1
+        teardown()
+        isStarting = true
+        setBuffering(true)
         zapTask?.cancel()
         zapTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
@@ -791,6 +892,7 @@ final class PlayerViewModel {
         guard case let .episode(s, _, all) = item, let next = nextEpisode else { return }
         saveProgress(finished: true)
         item = .episode(s, next, all: all)
+        nextEpisodeDeclined = false
         resumeAt = nil
         forceVLC = false
         resetTrackChoices()
@@ -801,6 +903,13 @@ final class PlayerViewModel {
     func cancelNextEpisode() {
         countdownTask?.cancel()
         nextEpisodeCountdown = nil
+        nextEpisodeDeclined = true
+        PlaybackErrorText.note("next episode declined")
+        // Declined after the episode ended: nothing left to play, the player closes as at the end of a film.
+        if itemEnded {
+            teardown()
+            shouldDismiss = true
+        }
     }
 
     private func startNextEpisodeCountdown() {
@@ -869,6 +978,9 @@ final class PlayerViewModel {
 
     private func tick() {
         guard let engine, !isClosed else { return }
+        // Kept true here too: VLCKit switches the idle timer by itself at every state change of any of its players,
+        // also of one that finishes closing after the next has started (the screen could then sleep while playing).
+        if UIApplication.shared.isIdleTimerDisabled != keepsScreenAwake { UIApplication.shared.isIdleTimerDisabled = keepsScreenAwake }
         let streaming = isStreaming
         syncEngineState()
         var t = engine.currentTime
@@ -888,6 +1000,10 @@ final class PlayerViewModel {
             }
             if engine.isPlaying {
                 if audioSwitchUnproven, !(engine is AVPlayerEngine), currentTime > 0 { audioSwitchUnproven = false }
+                if vlcLiveUnproven, !(engine is AVPlayerEngine), currentTime > 0 {
+                    vlcLiveUnproven = false
+                    Self.vlcLiveSources.insert(sourceId)
+                }
                 if healthySince == nil { healthySince = Date() }
                 if let since = healthySince, Date().timeIntervalSince(since) > 30 {
                     retryPolicy.reset()
@@ -898,7 +1014,9 @@ final class PlayerViewModel {
             }
         }
 
-        if engine.isPlaying || stillWatchingCountdown != nil || sleepWarning != nil {
+        // Also while paused (a stream is open and its connection held): the sleep timer and "Stai ancora
+        // guardando?" used to stop counting, so a paused player stayed open, with the screen on, all night.
+        if streaming || engine.isPlaying || stillWatchingCountdown != nil || sleepWarning != nil {
             handleSession()
         }
         if showStats {
@@ -911,7 +1029,7 @@ final class PlayerViewModel {
             saveProgress()
         }
         if !isLive && currentTime > 1 { resumeAt = currentTime }
-        if nextEpisode != nil, duration > 120, duration - currentTime < 25, nextEpisodeCountdown == nil, isPlaying {
+        if nextEpisode != nil, !nextEpisodeDeclined, duration > 120, duration - currentTime < 25, nextEpisodeCountdown == nil, isPlaying {
             startNextEpisodeCountdown()
         }
         if isLive, let c = channel, let now = nowProgram, now.endAt < Int64.nowMs, Date().timeIntervalSince(lastEpgReload) > 30 {
@@ -1247,11 +1365,15 @@ final class PlayerViewModel {
     }
 
     private func didEnterBackground() {
-        guard !isClosed, let engine else { return }
+        // Also with no engine yet (the first start still resolving, waiting for the lease, probing): that start
+        // used to go on and open its stream with the app already in background.
+        guard !isClosed else { return }
         #if os(iOS)
         if let av = engine as? AVPlayerEngine, av.isPictureInPictureActive || av.isExternalPlaybackActive { return }
         #endif
         // No PiP/AirPlay: nobody is watching, free the connection.
+        PlaybackErrorText.note("app in background: stream closed")
+        reopenPaused = userPaused && isVod
         saveProgress()
         if !isLive && currentTime > 1 { resumeAt = currentTime }
         cancelPendingRetry()
@@ -1259,6 +1381,29 @@ final class PlayerViewModel {
         startToken += 1
         teardown()
         suspendedInBackground = true
+        holdBackgroundUntilStreamClosed()
+    }
+
+    /// VLC closes its stream on another thread: without this the app can be suspended first, with the provider
+    /// connection still open. Ends as soon as the stream is closed (at most 5 s), or when the system says so.
+    private func holdBackgroundUntilStreamClosed() {
+        guard let pending = Self.teardownDone else { return }
+        let hold = BackgroundHold()
+        hold.id = UIApplication.shared.beginBackgroundTask(withName: "player-teardown") { hold.end() }
+        Task {
+            await pending.value
+            hold.end()
+        }
+    }
+
+    /// A background task that is always ended exactly once, whatever happens to the player in the meantime.
+    @MainActor private final class BackgroundHold {
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
     }
 
     private func willEnterForeground() {
@@ -1267,7 +1412,21 @@ final class PlayerViewModel {
         // Like Android: an error screen stays as it is (no connection opened behind the user's back);
         // "Riprova" restarts on request.
         if failure != nil { return }
-        Task { await start() }
+        PlaybackErrorText.note("app back in foreground: reopening the stream")
+        let paused = reopenPaused
+        reopenPaused = false
+        Task {
+            await start()
+            // start() opens playing; a film the user had paused stays paused at its position.
+            guard paused, !isClosed, let engine, failure == nil else { return }
+            engine.pause()
+            userPaused = true
+            isPlaying = false
+            setBuffering(false)
+            lastTransportAction = Date()
+            externalChangeSince = nil
+            PlaybackErrorText.note("app back in foreground: kept paused")
+        }
     }
 
     // MARK: Audio session (calls, Siri, alarms, headphones)

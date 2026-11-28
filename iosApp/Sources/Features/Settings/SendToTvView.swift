@@ -11,6 +11,8 @@ struct SendToTvView: View {
     @State private var selected: Set<Int64> = []
     @State private var now = Date()
     @State private var sub: FlowSubscription?
+    /// The app went to the background while this screen was up: the endpoint is restarted on return.
+    @State private var wasInBackground = false
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -46,9 +48,26 @@ struct SendToTvView: View {
                 }
             }
         }
-        .onAppear(perform: begin)
-        .onDisappear { sub = nil; app.core.sendToTv.stop(keepState: false) }
+        .onAppear {
+            begin()
+            // The user is now busy with the TV remote: a phone that locks itself is suspended and stops
+            // answering the television.
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        .onDisappear {
+            sub = nil
+            app.core.sendToTv.stop(keepState: false)
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onReceive(ticker) { now = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in wasInBackground = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // Suspended meanwhile (locked by hand, another app): the listening socket may be dead although the
+            // code is still on screen. Still waiting: start again, with a new code.
+            guard wasInBackground else { return }
+            wasInBackground = false
+            if let w = state as? SendToTvStateWaiting, w.expiresAtMs > .nowMs { begin() }
+        }
     }
 
     @ViewBuilder private var status: some View {
@@ -117,6 +136,7 @@ struct SendToTvView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
     private func begin() {

@@ -7,6 +7,7 @@ import com.steplayer.shared.db.StePlayerDatabase
 import com.steplayer.shared.model.Source
 import com.steplayer.shared.model.SourceInput
 import com.steplayer.shared.model.SourceType
+import com.steplayer.shared.pairing.SentList
 import com.steplayer.shared.platform.CredentialStore
 import com.steplayer.shared.search.SearchIndex
 import com.steplayer.shared.util.CFlow
@@ -22,6 +23,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** [SourceRepository.exportBackup]: the lists (same shape as the ones sent to a TV) and the index of the active one. */
+@Serializable
+internal data class SourcesBackup(val lists: List<SentList>, val active: Int? = null)
 
 class SourceRepository internal constructor(
     private val db: StePlayerDatabase,
@@ -75,35 +82,93 @@ class SourceRepository internal constructor(
             require(normalized.listUrl.trim().contains("://")) { "URL della lista non valido" }
         }
         return withContext(Dispatchers.IO) {
+            db.transactionWithResult { insert(normalized) }
+        }
+    }
+
+    /** Stores a validated list and makes it the active one. Must run inside a transaction. */
+    private fun insert(normalized: SourceInput): Long {
+        when (normalized) {
+            is SourceInput.Xtream -> q.insertSource(
+                name = normalized.name.ifBlank { "Server" },
+                type = SourceType.XTREAM.name,
+                url = XtreamUrls.normalizeBaseUrl(normalized.serverUrl),
+                username = normalized.username.trim(),
+                epg_url = null,
+                user_agent = normalized.userAgent?.takeIf { it.isNotBlank() },
+                created_at = nowMillis(),
+            )
+            is SourceInput.M3u -> q.insertSource(
+                name = normalized.name.ifBlank { "Lista" },
+                type = SourceType.M3U.name,
+                // The full URL may contain tokens: keep it in secure storage, store a redacted label.
+                url = labelForM3u(normalized.listUrl),
+                username = null,
+                epg_url = normalized.epgUrl?.takeIf { it.isNotBlank() },
+                user_agent = normalized.userAgent?.takeIf { it.isNotBlank() },
+                created_at = nowMillis(),
+            )
+        }
+        val id = q.lastInsertedId().executeAsOne()
+        when (normalized) {
+            is SourceInput.Xtream -> credentials.save(secretKey(id), normalized.password)
+            is SourceInput.M3u -> credentials.save(secretKey(id), normalized.listUrl.trim())
+        }
+        q.putSetting(KEY_ACTIVE, id.toString())
+        return id
+    }
+
+    // ---- backup of the list definitions ----
+    // For platforms whose database the system may wipe (tvOS only lets apps write to purgeable Caches).
+
+    /**
+     * Every saved list WITH its secret (password / full M3U URL) and which one is active, as JSON; an empty
+     * string when there are no lists. The caller must keep it in secure storage only. Never logged.
+     */
+    @Throws(Throwable::class)
+    suspend fun exportBackup(): String {
+        val all = withContext(Dispatchers.IO) { q.allSources().executeAsList() }
+        val active = current()?.id
+        var activeIndex: Int? = null
+        val lists = ArrayList<SentList>()
+        for (row in all) {
+            val input = exportInput(row.id) ?: continue // secret missing: nothing usable to restore
+            if (row.id == active) activeIndex = lists.size
+            lists += when (input) {
+                is SourceInput.Xtream -> SentList("xtream", input.name, serverUrl = input.serverUrl, username = input.username,
+                    password = input.password, userAgent = input.userAgent)
+                is SourceInput.M3u -> SentList("m3u", input.name, listUrl = input.listUrl, epgUrl = input.epgUrl, userAgent = input.userAgent)
+            }
+        }
+        return if (lists.isEmpty()) "" else backupJson.encodeToString(SourcesBackup.serializer(), SourcesBackup(lists, activeIndex))
+    }
+
+    /**
+     * Re-creates the lists of an [exportBackup] in an EMPTY database, without contacting any server: the
+     * normal first sync validates them. Returns how many were restored; 0 (and no change) if lists already
+     * exist or [json] is not a backup. Only the list definitions come back: favourites, watch progress,
+     * hidden categories and player settings were in the lost database.
+     */
+    @Throws(Throwable::class)
+    suspend fun restoreBackup(json: String): Int {
+        val backup = runCatching { backupJson.decodeFromString(SourcesBackup.serializer(), json) }.getOrNull() ?: return 0
+        val inputs = backup.lists.mapNotNull { l ->
+            when (l.kind) {
+                "xtream" -> if (l.serverUrl.isNullOrBlank() || l.username.isNullOrBlank() || l.password == null) null
+                    else SourceInput.Xtream(l.name, l.serverUrl, l.username, l.password, l.userAgent)
+                "m3u" -> if (l.listUrl.isNullOrBlank()) null else SourceInput.M3u(l.name, l.listUrl, l.epgUrl, l.userAgent)
+                else -> null
+            }
+        }
+        if (inputs.isEmpty()) return 0
+        return withContext(Dispatchers.IO) {
             db.transactionWithResult {
-                when (normalized) {
-                    is SourceInput.Xtream -> q.insertSource(
-                        name = normalized.name.ifBlank { "Server" },
-                        type = SourceType.XTREAM.name,
-                        url = XtreamUrls.normalizeBaseUrl(normalized.serverUrl),
-                        username = normalized.username.trim(),
-                        epg_url = null,
-                        user_agent = normalized.userAgent?.takeIf { it.isNotBlank() },
-                        created_at = nowMillis(),
-                    )
-                    is SourceInput.M3u -> q.insertSource(
-                        name = normalized.name.ifBlank { "Lista" },
-                        type = SourceType.M3U.name,
-                        // The full URL may contain tokens: keep it in secure storage, store a redacted label.
-                        url = labelForM3u(normalized.listUrl),
-                        username = null,
-                        epg_url = normalized.epgUrl?.takeIf { it.isNotBlank() },
-                        user_agent = normalized.userAgent?.takeIf { it.isNotBlank() },
-                        created_at = nowMillis(),
-                    )
-                }
-                val id = q.lastInsertedId().executeAsOne()
-                when (normalized) {
-                    is SourceInput.Xtream -> credentials.save(secretKey(id), normalized.password)
-                    is SourceInput.M3u -> credentials.save(secretKey(id), normalized.listUrl.trim())
-                }
-                q.putSetting(KEY_ACTIVE, id.toString())
-                id
+                if (q.allSources().executeAsList().isNotEmpty()) return@transactionWithResult 0
+                val ids = inputs.map { insert(it) }
+                // `insert` leaves the last one active: put back the one that was (else the first, the usual fallback).
+                val active = backup.active?.takeIf { backup.lists.size == inputs.size }?.let(ids::getOrNull) ?: ids.first()
+                q.putSetting(KEY_ACTIVE, active.toString())
+                ids.size
             }
         }
     }
@@ -179,6 +244,7 @@ class SourceRepository internal constructor(
     }.getOrDefault("lista")
 
     companion object {
+        private val backupJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
         private const val KEY_ACTIVE = "active_source_id"
         internal fun secretKey(id: Long) = "source.$id.secret"
 

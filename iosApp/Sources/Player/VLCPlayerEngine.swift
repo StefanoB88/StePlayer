@@ -33,7 +33,19 @@ enum VLCSupport {
 /// VLCKit calls that can block for seconds (`stop`, releasing a playing player) run on this queue, never on main:
 /// a network stream that doesn't answer would otherwise freeze the UI, and VLC's video output dispatches
 /// synchronously to the main thread while closing (deadlock if main is waiting for `stop`).
-private let vlcTeardownQueue = DispatchQueue(label: "steplayer.vlc-teardown", qos: .userInitiated)
+/// Concurrent: a `stop` that hangs on a dead server must not keep the players closed after it waiting in line,
+/// still playing and still connected.
+private let vlcTeardownQueue = DispatchQueue(label: "steplayer.vlc-teardown", qos: .userInitiated, attributes: .concurrent)
+
+#if DEBUG
+/// Development only (see `STEPLAYER_DEMO_SLOW_VLC_STOP`): true the first time it is asked.
+private final class DemoOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+    func fire() -> Bool { lock.withLock { if fired { return false }; fired = true; return true } }
+}
+private let demoSlowStop = DemoOnce()
+#endif
 
 @MainActor
 final class VLCPlayerEngine: NSObject, PlayerEngine {
@@ -44,6 +56,8 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     private var drawable: UIView?
     private var pendingStart: Double = 0
     private var endedReported = false
+    /// Live streams have no end: one that stops was closed by the server (see the watchdog in `begin`).
+    private var isLiveStream = false
 
     var onEnded: (() -> Void)?
     var onError: ((EngineFailure) -> Void)?
@@ -97,6 +111,12 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     var currentTime: Double {
         guard let player else { return 0 }
         let time = player.time.intValue
+        // Resuming: the seek to the saved position takes a while on a slow server and VLC plays from the start
+        // meanwhile. Where it is going counts until it gets there (or clearly isn't going to: a stream that
+        // can't seek), so nothing saves "0:07" over the place the film was left at.
+        if let resume = resumeSeek {
+            if Double(time) / 1000 >= resume.to - 10 || Date().timeIntervalSince(resume.at) > 15 { resumeSeek = nil } else { return resume.to }
+        }
         // While paused VLC renders the new frame after a seek but keeps reporting the old time.
         if let seek = pendingSeek {
             if time == seek.from { return Double(seek.to) / 1000 }
@@ -105,6 +125,8 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         return Double(time) / 1000
     }
     private var pendingSeek: (from: Int32, to: Int32)?
+    /// The seek to the start position of a resumed film, from when it is sent until VLC is there.
+    private var resumeSeek: (to: Double, at: Date)?
     var duration: Double { Double(player?.media?.length.intValue ?? 0) / 1000 }
 
     func load(_ stream: PlayableStream, startAt: Double, title: String, subtitle: String?) {
@@ -127,9 +149,11 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         self.player = player
         pendingStart = startAt
         endedReported = false
+        isLiveStream = stream.isLive
         lastTime = 0
         lastAdvance = .distantPast
         pendingSeek = nil
+        resumeSeek = nil
         wantsToPlay = true
         player.currentAudioPlaybackDelay = Int(audioDelayMs * 1000)
         player.currentVideoSubTitleDelay = Int(subtitleDelayMs * 1000)
@@ -171,12 +195,19 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         drawable = surface
         if wantsToPlay { player.play() }
         if startAt > 1 {
-            // VLC ignores seeks before the media is opened; retry shortly after.
+            // VLC ignores seeks before the media is opened: sent once it plays, however long the stream takes to
+            // start (it used to give up after 5 s: a slow film then restarted from the beginning and its saved
+            // position was overwritten).
             Task { @MainActor [weak self] in
-                for _ in 0..<20 {
+                while true {
                     try? await Task.sleep(for: .milliseconds(250))
                     guard let self, self.player === player else { return }
-                    if player.isPlaying { self.seek(to: self.pendingStart); self.pendingStart = 0; return }
+                    if player.isPlaying {
+                        self.seek(to: self.pendingStart)
+                        self.resumeSeek = (self.pendingStart, Date())
+                        self.pendingStart = 0
+                        return
+                    }
                 }
             }
         }
@@ -230,16 +261,27 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
                 // VLC gives up on something it can't open (an HTML/JSON page instead of video, an empty answer)
                 // by just stopping, without `.error`: a live stream that stops, or anything that never started,
                 // is a failure (retry / error screen) instead of a black screen forever.
-                if player.state == .stopped || player.state == .ended, !played || d <= 0 {
+                let stopped = player.state == .stopped || player.state == .ended
+                if stopped, !played || (d <= 0 && self.isLiveStream) {
                     stoppedTicks += 1
                     if stoppedTicks >= 2 {
                         self.onError?(EngineFailure(message: "Il server non ha inviato un video riproducibile"))
                         return
                     }
+                } else if stopped, d <= 0 {
+                    // A film or a replay whose duration VLC doesn't know, played and now over: that is its end
+                    // (it used to count as a failure: two reconnections, straight to the end again, then an error).
+                    stoppedTicks += 1
+                    if stoppedTicks >= 2, !self.endedReported {
+                        self.endedReported = true
+                        self.onEnded?()
+                    }
                 } else {
                     stoppedTicks = 0
                 }
-                if d > 0, !player.isPlaying, !self.scrubbing, self.currentTime >= d - 1.5, !self.endedReported {
+                // Over = it played up to the end and stopped there by itself. Paused there by the user (or moved
+                // there while paused: seeks stop 1 s before the end) it is not over: it closed the film.
+                if d > 0, played, self.wantsToPlay, self.resumeSeek == nil, !player.isPlaying, !self.scrubbing, self.currentTime >= d - 1.5, !self.endedReported {
                     self.endedReported = true
                     self.onEnded?()
                 }
@@ -260,6 +302,7 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
 
     func seek(to seconds: Double) {
         guard let player else { return }
+        resumeSeek = nil
         let target = Int32(max(0, seconds) * 1000)
         pendingSeek = (player.time.intValue, target)
         player.time = VLCTime(int: target)
@@ -276,6 +319,7 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     /// frames are requested at a steady pace: one seek, then a short pause while VLC fetches and draws it.
     func scrub(to seconds: Double) {
         guard let player, drawable != nil else { return }
+        resumeSeek = nil
         if !scrubbing {
             scrubbing = true
             scrubResume = wantsToPlay
@@ -325,6 +369,16 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         return Task { @MainActor in
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                 vlcTeardownQueue.async {
+                    // Silent first: `stop` itself can take seconds on a stream that doesn't answer.
+                    let audio: VLCAudio? = box.value.audio
+                    audio?.isMuted = true
+                    #if DEBUG
+                    // Development only: `STEPLAYER_DEMO_SLOW_VLC_STOP=<s>` makes the first `stop` take that long
+                    // (a server that doesn't answer): teardown checks.
+                    if let slow = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_SLOW_VLC_STOP"].flatMap(Double.init), demoSlowStop.fire() {
+                        Thread.sleep(forTimeInterval: slow)
+                    }
+                    #endif
                     box.value.stop()
                     box.value.media = nil
                     cont.resume()

@@ -30,17 +30,27 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
     private let resumeDirectory: URL
     private let lock = NSLock()
     private var lastReport: [String: Date] = [:]
-    private var pausing: Set<String> = []
     /// Deleted while a transfer may still be finishing: its file / resume data must not come back. Guarded by `lock`.
     private var deleted: Set<String> = []
     /// Bumped by every start / pause / delete of an id, so a start that was still waiting for a connection
     /// lease (or for `getAllTasks`) can tell it was overtaken. Guarded by `lock`.
     private var epochs: [String: Int] = [:]
+    /// Epoch of its download when each task was created (task identifier → epoch). A task whose epoch is no
+    /// longer the current one was paused, deleted or restarted meanwhile: its late callbacks are judged per
+    /// task and must not touch the lease, the status or the progress of the newer transfer. Tasks that
+    /// survived a relaunch are unknown here and count as epoch 0, the value of an id nobody touched yet.
+    /// Guarded by `lock`.
+    private var taskEpochs: [Int: Int] = [:]
     /// Smoothed throughput per download: (lastBytes, lastTime, bytesPerSecond). Guarded by `lock`.
     private var meters: [String: (Int64, Date, Double)] = [:]
-    /// Automatic resume attempts after transient network errors (memory only). Main-thread only.
+    /// Automatic resume attempts after transient network errors (memory only). Guarded by `lock`.
     private var retryAttempts: [String: Int] = [:]
+    /// Bytes a download had reached when it last failed: once a retry gets well past that point the
+    /// attempts start from zero again, so only failures WITHOUT progress add up to `maxAutoRetries`
+    /// (a server that can't resume and restarts from zero every time still hits the limit). Guarded by `lock`.
+    private var retryMarks: [String: Int64] = [:]
     private static let maxAutoRetries = 8
+    private static let retryResetBytes: Int64 = 1_048_576
 
     // Fresh bursts (all guarded by `lock`).
     private var refreshers: [String: ConnectionRefresher] = [:]
@@ -134,6 +144,23 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
 
     private func epoch(_ id: String) -> Int { lock.withLock { epochs[id] ?? 0 } }
 
+    /// False for a task that was paused, deleted or restarted after it was created (see `taskEpochs`).
+    private func isCurrent(_ task: URLSessionTask, id: String) -> Bool {
+        lock.withLock { (taskEpochs[task.taskIdentifier] ?? 0) == (epochs[id] ?? 0) }
+    }
+
+    /// The transfer of `id` stops here (paused, deleted, failed or finished): forget its speed and burst state.
+    private func forgetMeasurements(_ id: String) {
+        lock.withLock {
+            meters[id] = nil
+            refreshers[id] = nil
+            measured[id] = nil
+            renewalTask[id] = nil
+            renewRejections[id] = nil
+        }
+        Task { @MainActor in DownloadSpeedStore.shared.clear(id) }
+    }
+
     private func drainWaiting() {
         guard !draining, let request = waiting.values.first else { return }
         draining = true
@@ -162,10 +189,7 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
     // MARK: DownloadEngine
 
     func start(request: DownloadRequest) {
-        lock.withLock {
-            pausing.remove(request.id)
-            deleted.remove(request.id)
-        }
+        lock.withLock { _ = deleted.remove(request.id) }
         let started = bumpEpoch(request.id)
         onMain { [self] in
             Task { @MainActor in
@@ -186,7 +210,12 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
     private func transfer(_ request: DownloadRequest, epoch started: Int) {
         session.getAllTasks { [self] tasks in
             guard epoch(request.id) == started else { releaseLease(request.id); return }
-            if tasks.contains(where: { Self.parse($0.taskDescription)?.id == request.id && $0.state == .running }) { return }
+            // Already transferring (a task that survived a relaunch, or a second start): that task carries this request.
+            let running = tasks.filter { Self.parse($0.taskDescription)?.id == request.id && $0.state == .running }
+            if !running.isEmpty {
+                lock.withLock { running.forEach { taskEpochs[$0.taskIdentifier] = started } }
+                return
+            }
             let task: URLSessionDownloadTask
             if let data = try? Data(contentsOf: resumeFile(request.id)) {
                 task = session.downloadTask(withResumeData: data)
@@ -202,26 +231,34 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
                 task = session.downloadTask(with: urlRequest)
             }
             task.taskDescription = "\(request.id)|\(request.fileName)"
+            lock.withLock { taskEpochs[task.taskIdentifier] = started }
             task.resume()
         }
     }
 
     func pause(id: String) {
-        lock.lock(); pausing.insert(id); lock.unlock()
+        // The new epoch is what marks the running task as paused on purpose: its completion is then ignored.
         _ = bumpEpoch(id)
+        forgetMeasurements(id)
         releaseLease(id)
         session.getAllTasks { [self] tasks in
             for case let task as URLSessionDownloadTask in tasks where Self.parse(task.taskDescription)?.id == id {
                 task.cancel { data in
-                    if let data { try? data.write(to: self.resumeFile(id)) }
+                    // Deleted right after the pause: its resume data must not come back.
+                    if let data, !self.lock.withLock({ self.deleted.contains(id) }) { try? data.write(to: self.resumeFile(id)) }
                 }
             }
         }
     }
 
     func cancel(id: String) {
-        lock.lock(); pausing.insert(id); deleted.insert(id); lock.unlock()
+        lock.withLock {
+            deleted.insert(id)
+            retryAttempts[id] = nil
+            retryMarks[id] = nil
+        }
         _ = bumpEpoch(id)
+        forgetMeasurements(id)
         releaseLease(id)
         session.getAllTasks { [self] tasks in
             tasks.filter { Self.parse($0.taskDescription)?.id == id }.forEach { $0.cancel() }
@@ -257,13 +294,56 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
         }
     }
 
+    /// Launch housekeeping: removes what no download refers to any more (a list deleted by an older
+    /// version, a delete interrupted by a crash). Transfers without a download are cancelled; finished
+    /// files and resume data without one are deleted. Only names this engine creates, only in the app's
+    /// own Downloads folder, and only complete files: a running transfer writes in URLSession's own
+    /// temporary area and reaches this folder in `didFinishDownloadingTo`.
+    @MainActor
+    func sweepOrphans() async {
+        let fm = FileManager.default
+        // Tasks and files are listed BEFORE the downloads are read: a download always exists before its
+        // task and its file do, so one that starts meanwhile can't be mistaken for an orphan.
+        let tasks = await session.allTasks
+        let files = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+        let resumes = (try? fm.contentsOfDirectory(atPath: resumeDirectory.path)) ?? []
+        guard let rows = try? await downloads.all() else { return } // can't tell what is in use: touch nothing
+        let ids = Set(rows.map(\.id))
+        for task in tasks {
+            guard let info = Self.parse(task.taskDescription), !ids.contains(info.id) else { continue }
+            lock.withLock { _ = deleted.insert(info.id) } // its file is dropped if it finishes anyway
+            _ = bumpEpoch(info.id)
+            releaseLease(info.id)
+            task.cancel()
+        }
+        let stems = Set(ids.map { $0.replacingOccurrences(of: ":", with: "_") })
+        let names = Set(rows.compactMap(\.filePath))
+        for file in files where file.range(of: #"^\d+_(MOVIE|EPISODE)_"#, options: .regularExpression) != nil {
+            // "<sourceId>_<TYPE>_<itemId>.<ext>": in use if a download names it or has that id.
+            let stem = file.split(separator: ".", omittingEmptySubsequences: false).dropLast().joined(separator: ".")
+            if names.contains(file) || stems.contains(stem) { continue }
+            try? fm.removeItem(at: directory.appendingPathComponent(file))
+        }
+        for file in resumes where file.hasSuffix(".resume") && !stems.contains(String(file.dropLast(".resume".count))) {
+            try? fm.removeItem(at: resumeDirectory.appendingPathComponent(file))
+        }
+    }
+
     // MARK: URLSessionDownloadDelegate
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let info = Self.parse(downloadTask.taskDescription) else { return }
+        // A task that was paused, deleted or restarted can still deliver a few chunks before its cancel
+        // takes effect: they must not report progress (a paused download would look running again).
+        guard isCurrent(downloadTask, id: info.id) else { return }
         let now = Date()
         lock.lock()
+        if let mark = retryMarks[info.id], totalBytesWritten >= mark + Self.retryResetBytes {
+            // Past the point of the last failure: the retries so far were not in vain.
+            retryMarks[info.id] = nil
+            retryAttempts[info.id] = nil
+        }
         let last = lastReport[info.id] ?? .distantPast
         let shouldReport = now.timeIntervalSince(last) >= 1
         var speed: DownloadSpeedStore.Speed?
@@ -401,10 +481,13 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
         guard let info = Self.parse(downloadTask.taskDescription) else { return }
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode),
            retryRefusedRenewal(downloadTask, info: info) { return }
-        defer { releaseLease(info.id) }
+        // A task paused or restarted meanwhile no longer owns the lease (nor the right to report an error).
+        let current = isCurrent(downloadTask, id: info.id)
+        defer { if current { releaseLease(info.id) } }
         // Deleted during the last bytes: drop the file (iOS removes `location` when we return).
         if lock.withLock({ deleted.contains(info.id) }) { return }
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            guard current else { return }
             if [429, 458, 509].contains(http.statusCode) || (500..<600).contains(http.statusCode) {
                 // Busy/overloaded provider: retry later instead of failing.
                 downloads.onQueued(id: info.id)
@@ -415,12 +498,26 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
             }
             return
         }
+        // Some providers answer 200 with nothing, or with an error page, instead of the video (e.g. when the
+        // connection limit is reached): that must not become a "completed" download that can't be played.
+        let size = (try? location.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? -1
+        let mime = downloadTask.response?.mimeType?.lowercased() ?? ""
+        if size == 0 || (size >= 0 && size < 64 * 1024 && (mime == "text/html" || mime.contains("json"))) {
+            downloads.onFailed(id: info.id, message: "Il server non ha inviato il video (risposta vuota o non valida). Riprova più tardi.")
+            return
+        }
         let destination = directory.appendingPathComponent(info.fileName)
         let fm = FileManager.default
         do {
             try? fm.removeItem(at: destination)
             try fm.moveItem(at: location, to: destination)
             downloads.onCompleted(id: info.id, fileName: info.fileName)
+            // Done: nothing left to resume or to retry.
+            try? fm.removeItem(at: resumeFile(info.id))
+            lock.withLock {
+                retryAttempts[info.id] = nil
+                retryMarks[info.id] = nil
+            }
         } catch {
             downloads.onFailed(id: info.id, message: "Impossibile salvare il file: \(error.localizedDescription)")
         }
@@ -428,43 +525,46 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let info = Self.parse(task.taskDescription) else { return }
-        // Replaced by a renewal: the download goes on in a new task with the same lease.
-        if lock.withLock({ replaced.remove(task.taskIdentifier) != nil }) { return }
-        releaseLease(info.id)
-        lock.lock()
-        meters[info.id] = nil
-        refreshers[info.id] = nil
-        measured[info.id] = nil
-        renewalTask[info.id] = nil
-        renewRejections[info.id] = nil
-        lock.unlock()
         let id = info.id
-        Task { @MainActor in DownloadSpeedStore.shared.clear(id) }
-        guard let error else {
-            Task { @MainActor in self.retryAttempts[id] = nil }
+        lock.lock()
+        let born = taskEpochs.removeValue(forKey: task.taskIdentifier) ?? 0
+        // Replaced by a renewal: the download goes on in a new task with the same lease.
+        if replaced.remove(task.taskIdentifier) != nil { lock.unlock(); return }
+        // Paused, deleted or restarted after this task was created: whoever did that owns the lease, the
+        // status and the resume data now. Judged per task, never per download id: a late completion charged
+        // to the newer transfer would mark it failed and give its connection away.
+        let superseded = born != (epochs[id] ?? 0)
+        let wasDeleted = deleted.contains(id)
+        if !superseded && error != nil {
+            retryMarks[id] = max(retryMarks[id] ?? 0, meters[id]?.0 ?? 0)
+        }
+        lock.unlock()
+        if superseded {
+            // Never resurrect a deleted download's resume data.
+            if wasDeleted { try? FileManager.default.removeItem(at: resumeFile(id)) }
             return
         }
+        releaseLease(id)
+        forgetMeasurements(id)
+        guard let error else { return }
         let ns = error as NSError
-        lock.lock()
-        let intentional = pausing.remove(info.id) != nil
-        let wasDeleted = deleted.contains(info.id)
-        lock.unlock()
         if wasDeleted {
             // Never resurrect a deleted download's resume data.
-            try? FileManager.default.removeItem(at: resumeFile(info.id))
+            try? FileManager.default.removeItem(at: resumeFile(id))
             return
         }
         if let data = ns.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
-            try? data.write(to: resumeFile(info.id))
+            try? data.write(to: resumeFile(id))
         }
-        if intentional && ns.code == NSURLErrorCancelled { return }
-        if Self.isTransient(ns) {
-            // Network dropped / timed out: don't fail, resume from where it stopped.
+        // Network dropped / timed out: don't fail, resume from where it stopped. The same for a task
+        // cancelled by the system (the user force-quit the app, background refresh switched off): the
+        // cancellations this engine asks for never get here, they are superseded or replaced above.
+        if Self.isTransient(ns) || (ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled) {
             downloads.onQueued(id: id)
             Task { @MainActor in self.scheduleAutoResume(id) }
             return
         }
-        downloads.onFailed(id: info.id, message: ns.localizedDescription)
+        downloads.onFailed(id: id, message: ns.localizedDescription)
     }
 
     /// Re-issues the download (fresh credentials, saved resume data) with a growing delay.
@@ -472,17 +572,25 @@ final class BackgroundDownloadEngine: NSObject, DownloadEngine, URLSessionDownlo
     /// as soon as the network is back, even with the app suspended.
     @MainActor
     private func scheduleAutoResume(_ id: String) {
-        let attempt = (retryAttempts[id] ?? 0) + 1
-        retryAttempts[id] = attempt
+        let started = epoch(id)
+        let attempt: Int = lock.withLock {
+            let next = (retryAttempts[id] ?? 0) + 1
+            retryAttempts[id] = next <= Self.maxAutoRetries ? next : nil
+            // No known failure point (e.g. the server answered 5xx): any real progress counts.
+            if retryMarks[id] == nil { retryMarks[id] = 0 }
+            return next
+        }
         guard attempt <= Self.maxAutoRetries else {
-            retryAttempts[id] = nil
             downloads.onFailed(id: id, message: "Connessione interrotta più volte. Tocca per riprovare.")
             return
         }
         let delay = UInt64(min(2 * attempt, 15)) * 1_000_000_000
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: delay)
-            try? await self.downloads.resume(id: id)
+            // Paused, deleted or restarted by hand while waiting: that request wins over the automatic retry.
+            guard self.epoch(id) == started else { return }
+            // The core checks once more that it is still waiting (e.g. paused before the app was relaunched).
+            try? await self.downloads.resumeQueued(id: id)
         }
     }
 

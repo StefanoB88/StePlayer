@@ -103,6 +103,8 @@ class SettingsViewModel(val app: StePlayerApp) : ViewModel() {
     }
 
     fun delete(id: Long, onEmpty: () -> Unit) = viewModelScope.launch {
+        // First its downloads (transfers stopped, files removed): their rows go away with the list, the files would stay.
+        runCatching { core.downloads.deleteForSource(id) }
         core.sources.delete(id)
         if (core.sources.current() == null) onEmpty()
     }

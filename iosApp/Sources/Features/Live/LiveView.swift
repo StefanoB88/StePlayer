@@ -21,6 +21,11 @@ final class LiveModel {
         guard self.sourceId != sourceId else { return }
         self.core = core
         self.sourceId = sourceId
+        // Another list (e.g. "Usa" in Settings while this tab is alive underneath): nothing of the previous one
+        // may stay. The selection goes too: a category with the same id in the new list would otherwise count
+        // as "already loaded" and keep showing, and playing, the old list's channels.
+        channelSub = nil; feed?.stop(); feed = nil
+        selected = nil; rows = nil; channels = []
         guard sourceId >= 0 else {
             baseSubs = []; channelSub = nil; feed?.stop(); feed = nil
             categories = []; rows = ListSnapshot([])
@@ -81,7 +86,11 @@ struct LiveView: View {
     @State private var model = LiveModel()
     @State private var search = SectionSearchModel()
 
-    private var railWidth: CGFloat { Theme.isTV ? 300 : (sizeClass == .regular ? 210 : 128) }
+    /// 1 at the default text size. The category column follows the user's text size, and gets wider with it
+    /// (up to 40%, the channels need the rest) so larger names don't break in the middle of a word.
+    @ScaledMetric(relativeTo: .subheadline) private var textScale: CGFloat = 1
+
+    private var railWidth: CGFloat { Theme.isTV ? 300 : (sizeClass == .regular ? 210 : 128) * min(max(textScale, 1), 1.4) }
     /// Wide screens (TV, iPad, iPhone in landscape) keep the search field in the top bar; phones in portrait get a
     /// row under it.
     private var inlineSearch: Bool { Theme.isTV || sizeClass == .regular || verticalSizeClass == .compact }
@@ -106,13 +115,16 @@ struct LiveView: View {
                 HStack(spacing: 0) {
                     CategoryRail(items: model.categories, selected: model.selected) { model.select($0) }
                         .frame(width: railWidth)
+                        // A narrow column: the names stop growing where two lines of it can still hold them.
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     channelList
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
         .screenBackground()
-        .task(id: search.query) { await search.run(app) }
+        // Also when the active list changes: the results on screen would be the previous list's.
+        .task(id: [String(app.activeId), search.query]) { await search.run(app) }
         #if os(tvOS)
         // Menu with an active search clears it first (back to the selected category).
         .onExitCommand(perform: search.isActive ? { search.clear() } : nil)
@@ -197,6 +209,10 @@ private struct CategoryRail: View {
     let items: [ChipItem]
     let selected: String?
     let onSelect: (String) -> Void
+    /// Android's labelLarge (14) at the default text size, growing with Dynamic Type like every other text.
+    /// On Apple TV points are about half as big on screen, and the other texts use the tvOS text styles
+    /// (caption is 25): a fixed 14 was far smaller than anything else there.
+    @ScaledMetric(relativeTo: .subheadline) private var fontSize: CGFloat = Theme.isTV ? 25 : 14
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -212,9 +228,9 @@ private struct CategoryRail: View {
                                 // One line at full size if it fits, else one line slightly smaller
                                 // ("Documentari"), else two lines broken at spaces — never "Documen-tari".
                                 ViewThatFits(in: .horizontal) {
-                                    // Same size as Android's labelLarge (14): every category looks the same.
-                                    Text(item.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).fixedSize()
-                                    Text(item.title).font(.system(size: 14, weight: .semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                                    // One size for every category (see `fontSize`).
+                                    Text(item.title).font(.system(size: fontSize, weight: .semibold)).lineLimit(1).fixedSize()
+                                    Text(item.title).font(.system(size: fontSize, weight: .semibold)).lineLimit(2).multilineTextAlignment(.leading)
                                 }
                                 .foregroundStyle(isSel ? Theme.textPrimary : Theme.textSecondary)
                                 .padding(.trailing, 8)
@@ -225,6 +241,7 @@ private struct CategoryRail: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PressStyle(radius: 10, scale: 1.03))
+                        .accessibilityAddTraits(isSel ? .isSelected : [])
                         .id(item.id)
                     }
                 }

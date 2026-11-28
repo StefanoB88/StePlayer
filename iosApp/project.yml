@@ -50,6 +50,9 @@ targets:
     sources:
       - path: Sources
       - path: Resources/iOS
+      # Privacy manifest, shared by both targets.
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       # VLCKit (LGPL 2.1) for containers AVPlayer can't decode. Fetched by scripts/fetch_vlckit.sh.
       - framework: Frameworks/MobileVLCKit.xcframework
@@ -63,7 +66,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: Resources/iOS/Info.plist
         # iOS 1.0.0 is already approved on App Store Connect; tvOS is still on 1.0.0.
-        MARKETING_VERSION: "1.0.1"
+        MARKETING_VERSION: "1.0.3"
         GENERATE_INFOPLIST_FILE: NO
     info:
       path: Resources/iOS/Info.plist
@@ -104,6 +107,8 @@ targets:
         excludes:
           - "Features/Downloads/**"
       - path: Resources/tvOS
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - framework: Frameworks/TVVLCKit.xcframework
         embed: true

@@ -55,6 +55,7 @@
 		746F95020EAB0E2499E6C5D1 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3EDFFDE8C6617AB11190B9 /* AppDelegate.swift */; };
 		7B285B4C7AEF50456BFA0993 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2BEE0B7004BBEC878A10927 /* OnboardingView.swift */; };
 		7C71F143C83E9A4ED33FBD4D /* StreamProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0780E58D3D48E7456B4E0E6 /* StreamProbe.swift */; };
+		7A3B9C4E1D5F60827E9A1B3C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5C1E7A20B3D94F0E8A6D2F41 /* PrivacyInfo.xcprivacy */; };
 		7ED7FC2DD73CE5AFB40C97A2 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4B809FEF856A544DDF5B938 /* MainTabView.swift */; };
 		920900CA47EB34B9A763F3C5 /* ConnectionTestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58AD59863FA82A344AE6EB56 /* ConnectionTestView.swift */; };
 		96B8D1979530B6DF48D2A0BC /* SendToTvView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0D3430CD9F14433C0D0772E /* SendToTvView.swift */; };
@@ -71,6 +72,7 @@
 		BC1F05B3E532F96D00FD02C0 /* CatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECBBD10A77344A7E03F54930 /* CatalogView.swift */; };
 		BC7F7DF9EE85361F7E2B7DF5 /* PlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2841328630FA9B32DA1B2A6D /* PlayerEngine.swift */; };
 		C23DEC6E18C8276B23E8F8B7 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2BEE0B7004BBEC878A10927 /* OnboardingView.swift */; };
+		C4D8E2F6A1B35079D6E8F0A2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5C1E7A20B3D94F0E8A6D2F41 /* PrivacyInfo.xcprivacy */; };
 		C7F65FD674477C8268E79E9F /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7781C16CC3C6D3224B8A57A /* HomeView.swift */; };
 		C86B4464222E0F7F119D0EC8 /* PlaybackSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7260647C048CB7EE09F5F8E6 /* PlaybackSettingsView.swift */; };
 		D06509F5ECBEC5DBA817042A /* SeriesDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09CF61EC66DDB9580F73EA0D /* SeriesDetailView.swift */; };
@@ -137,6 +139,7 @@
 		3BA83351E23515165D16A1BE /* PlayerExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerExtras.swift; sourceTree = "<group>"; };
 		52D9DA22487D8D24C3AD7DE0 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		58AD59863FA82A344AE6EB56 /* ConnectionTestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionTestView.swift; sourceTree = "<group>"; };
+		5C1E7A20B3D94F0E8A6D2F41 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		6A4BD5ED0F8E95792A5BB01A /* KeyboardDismiss.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardDismiss.swift; sourceTree = "<group>"; };
 		7260647C048CB7EE09F5F8E6 /* PlaybackSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSettingsView.swift; sourceTree = "<group>"; };
 		76B5BD9F2DDBB5F7B1E40C2E /* DemoAutoScroll.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoAutoScroll.swift; sourceTree = "<group>"; };
@@ -286,6 +289,7 @@
 			children = (
 				D3E14E68914F06731BB16158 /* iOS */,
 				86BBAE1D8CDD1F64D8CE2D5F /* tvOS */,
+				5C1E7A20B3D94F0E8A6D2F41 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -477,6 +481,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				0C524BF0CD267EE9229530E8 /* Assets.xcassets in Resources */,
+				7A3B9C4E1D5F60827E9A1B3C /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -485,6 +490,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				387DE2BA6A027797575EE129 /* Assets.xcassets in Resources */,
+				C4D8E2F6A1B35079D6E8F0A2 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -663,7 +669,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -722,7 +728,7 @@
 				);
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/iOS/Info.plist;
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -746,7 +752,7 @@
 				);
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/iOS/Info.plist;
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -794,7 +800,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_NS_ASSERTIONS = NO;

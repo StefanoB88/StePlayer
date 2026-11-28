@@ -101,7 +101,10 @@ struct GuideRowData: Identifiable, @unchecked Sendable {
         name = c.name
         logo = c.logo
         archive = c.archiveDays > 0
-        self.slots = slots
+        // Some guides list the same programme twice: one cell per start time, which is the cell's identity
+        // (two cells with one id would be an undefined ForEach, and they would cover each other anyway).
+        var seen = Set<Int64>()
+        self.slots = slots.filter { seen.insert($0.id).inserted }
     }
 }
 

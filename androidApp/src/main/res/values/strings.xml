@@ -200,6 +200,9 @@
     <string name="play_now">Riproduci ora</string>
     <string name="rewind_10">Indietro 10 secondi</string>
     <string name="forward_10">Avanti 10 secondi</string>
+    <!-- Double tap on the video: seconds skipped so far in this run of taps. -->
+    <string name="seek_back_seconds">− %1$d s</string>
+    <string name="seek_forward_seconds">+ %1$d s</string>
     <string name="pip">Picture in picture</string>
     <string name="pip_unavailable">Picture-in-picture non disponibile su questo dispositivo in questo momento</string>
     <string name="track_default">Predefinita</string>

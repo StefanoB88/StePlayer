@@ -254,6 +254,7 @@ private struct RailItem: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle(radius: 16, scale: 1.05))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

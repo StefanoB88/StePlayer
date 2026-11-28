@@ -11,6 +11,11 @@ struct HeroItem: Identifiable, Equatable {
     var id: String { (isSeries ? "s:" : "m:") + itemId }
 }
 
+private extension WatchProgress {
+    /// Identity of a Home card: a film and an episode can carry the same id at the provider.
+    var cardId: String { "\(type.name):\(itemId)" }
+}
+
 @MainActor
 @Observable
 final class HomeModel {
@@ -128,7 +133,7 @@ struct HomeView: View {
                 if !model.continueWatching.isEmpty {
                     SectionHeader(title: "Continua a guardare")
                     row {
-                        ForEach(model.continueWatching, id: \.itemId) { p in
+                        ForEach(model.continueWatching, id: \.cardId) { p in
                             WideCard(title: p.title, imageURL: p.image, subtitle: p.subtitle, progress: Double(p.fraction)) {
                                 Task { await app.playProgress(p) }
                             }

@@ -292,6 +292,7 @@ struct CategoryChips: View {
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(PressStyle(radius: 40, scale: 1.04))
+                        .accessibilityAddTraits(isSel ? .isSelected : [])
                         .id(item.id)
                     }
                 }
