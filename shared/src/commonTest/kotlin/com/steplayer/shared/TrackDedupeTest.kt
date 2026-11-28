@@ -21,6 +21,27 @@ class TrackDedupeTest {
         assertNull(Tracks.languageOf(TrackInfo("1", null, null)))
     }
 
+    /** Files muxed without language settings: every track says "eng" (or the same code) and the name tells the truth. */
+    @Test fun nameCorrectsAWrongTag() {
+        assertEquals("it", Tracks.languageOf(TrackInfo("1", "eng", "Italiano AC3 5.1")))
+        assertEquals("it", Tracks.languageOf(TrackInfo("1", "eng", "ITA")))
+        assertEquals("en", Tracks.languageOf(TrackInfo("1", "ita", "English DTS")))
+        assertEquals("Italiano · 5.1", Tracks.displayName(TrackInfo("1", "eng", "Italian AC3", channelCount = 6), 0))
+        // A name that agrees, says nothing about the language, or names two languages leaves the tag alone.
+        assertEquals("it", Tracks.languageOf(TrackInfo("1", "ita", "ITA AC3 5.1")))
+        assertEquals("en", Tracks.languageOf(TrackInfo("1", "eng", "Dolby Digital 5.1")))
+        assertEquals("en", Tracks.languageOf(TrackInfo("1", "eng", "English (Italian parts)")))
+        // Codec names and two-letter words are not languages: "HE-AAC" (Hebrew), "DTS-ES" (Spanish), "HI" (Hindi).
+        assertEquals("it", Tracks.languageOf(TrackInfo("1", "ita", "HE-AAC 2.0")))
+        assertEquals("it", Tracks.languageOf(TrackInfo("1", "ita", "DTS-ES 6.1")))
+        assertEquals("en", Tracks.languageOf(TrackInfo("1", "eng", "HI")))
+        assertNull(Tracks.languageOf(TrackInfo("1", null, "HE-AAC 2.0")))
+        // "Latino" is Latin American Spanish, not Latin.
+        assertEquals("es", Tracks.languageOf(TrackInfo("1", "spa", "Latino")))
+        assertEquals("es", Tracks.languageOf(TrackInfo("1", "spa", "Español Latino")))
+        assertEquals("Lingua originale", Tracks.displayName(TrackInfo("1", "qaa", null), 0))
+    }
+
     @Test fun displayNamesWithRoles() {
         assertEquals("Ungherese", Tracks.displayName(TrackInfo("1", "hun", null), 0))
         assertEquals("Inglese · non udenti", Tracks.displayName(TrackInfo("1", "en", "English SDH"), 0))

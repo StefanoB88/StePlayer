@@ -387,9 +387,11 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     private enum AudioSource {
         /// Media selection options: ids are the option's position ("0", "1", ...).
         case selection(AVMediaSelectionGroup, [AVMediaSelectionOption])
-        /// A file whose audio tracks are not alternatives of each other (AVPlayer would play them all at once):
-        /// one is enabled at a time. Ids are "track:<track id>".
-        case fileTracks([AVPlayerItemTrack])
+        /// A file with several audio tracks: every one is listed, ids are "track:<track id>". AVFoundation's own
+        /// choice covers only the tracks of ONE alternate group; files muxed differently (no group at all, a track
+        /// added later outside it, a group per track) would lose languages. Tracks with an option are chosen
+        /// through the media selection, the others by enabling just that track.
+        case fileTracks([AVPlayerItemTrack], AVMediaSelectionGroup?, [CMPersistentTrackID: AVMediaSelectionOption])
         /// Audio streams muxed in the HLS segments (`MuxedAudioProbe`): AVPlayer plays the first, VLC any. Ids are "pid:<pid>".
         case muxed([TrackInfo])
         case none
@@ -400,9 +402,13 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     private func audioSource() async -> AudioSource {
         guard let item = player.currentItem else { return .none }
         let selection = await options(for: .audible)
-        if let (group, options) = selection, options.count > 1 { return .selection(group, options) }
         let tracks = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
-        if tracks.count > 1 { return .fileTracks(tracks) }
+        if tracks.count > 1 {
+            var byTrack: [CMPersistentTrackID: AVMediaSelectionOption] = [:]
+            for o in selection?.1 ?? [] { if let id = Self.trackID(of: o) { byTrack[id] = o } }
+            return .fileTracks(tracks, selection?.0, byTrack)
+        }
+        if let (group, options) = selection, options.count > 1 { return .selection(group, options) }
         if listsUnplayableAudio, muxedAudio.count > 1 { return .muxed(muxedAudio) }
         if let (group, options) = selection, !options.isEmpty { return .selection(group, options) }
         return .none
@@ -418,27 +424,37 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
             let selected = item.currentMediaSelection.selectedMediaOption(in: group)
             var infos: [TrackInfo] = []
             for (i, o) in options.enumerated() {
-                infos.append(await Self.info(i, o, group))
+                infos.append(await info(i, o, group))
                 if !o.isPlayable { unplayable.insert(String(i)) }
             }
             return (infos, options.firstIndex { $0 == selected }.map(String.init))
-        case let .fileTracks(tracks):
+        case let .fileTracks(tracks, group, optionByTrack):
+            let assetTracks = tracks.compactMap(\.assetTrack)
+            // The file's default: the selection group's, else the first track the file marks as enabled.
+            var defaultTrack = assetTracks.first { group?.defaultOption != nil && optionByTrack[$0.trackID] == group?.defaultOption }?.trackID
+            if defaultTrack == nil {
+                for track in assetTracks where (try? await track.load(.isEnabled)) == true { defaultTrack = track.trackID; break }
+            }
             var infos: [TrackInfo] = []
-            var selectedId: String?
-            for (n, t) in tracks.enumerated() {
-                guard let track = t.assetTrack else { continue }
+            for track in assetTracks {
                 let id = Self.trackPrefix + String(track.trackID)
-                let metadata = (try? await track.load(.metadata)) ?? []
-                let title = await Self.title(in: metadata)
+                let title = await Self.title(of: track)
                 var tag = try? await track.load(.extendedLanguageTag)
                 if tag == nil { tag = try? await track.load(.languageCode) }
                 let channels = ((try? await track.load(.formatDescriptions)) ?? []).first?.audioStreamBasicDescription?.mChannelsPerFrame ?? 0
                 infos.append(TrackInfo(id: id, language: TrackListing.language(tag: tag, title: title), label: title,
-                                       channelCount: Int32(channels), isDefault: n == 0, isForced: false))
+                                       channelCount: Int32(channels), isDefault: track.trackID == (defaultTrack ?? assetTracks.first?.trackID),
+                                       isForced: false))
                 if (try? await track.load(.isPlayable)) == false { unplayable.insert(id) }
-                if t.isEnabled, selectedId == nil { selectedId = id }
             }
-            return (infos, selectedId)
+            // In use: the selected option's track (its `isEnabled` is not kept up to date by AVPlayer), otherwise
+            // the enabled track outside the group.
+            var selected = group.flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }.flatMap(Self.trackID(of:))
+            if selected == nil {
+                let enabled = tracks.filter(\.isEnabled).compactMap(\.assetTrack?.trackID)
+                selected = enabled.first { optionByTrack[$0] == nil } ?? enabled.first
+            }
+            return (infos, selected.map { Self.trackPrefix + String($0) })
         case let .muxed(tracks):
             // AVPlayer plays the first one; the others need VLC.
             tracks.dropFirst().forEach { unplayable.insert($0.id) }
@@ -452,7 +468,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         let audio = await audioState().infos
         var subs: [TrackInfo] = []
         if let (group, options) = await options(for: .legible) {
-            for (i, o) in options.enumerated() { subs.append(await Self.info(i, o, group)) }
+            for (i, o) in options.enumerated() { subs.append(await info(i, o, group)) }
         }
         return (audio, subs)
     }
@@ -470,11 +486,38 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         return nil
     }
 
+    /// A file track's name. ffmpeg, HandBrake and most tools behind streaming servers write it as a bare "name"
+    /// box, which AVFoundation doesn't count as a title: it hands it over as raw bytes ("Italiano", "ITA AC3 5.1").
+    private static func title(of track: AVAssetTrack) async -> String? {
+        let metadata = (try? await track.load(.metadata)) ?? []
+        if let title = await title(in: metadata) { return title }
+        for m in metadata {
+            guard let id = m.identifier?.rawValue, id.hasSuffix("/name") || id.hasSuffix("/tnam") else { continue }
+            var text = (try? await m.load(.stringValue)) ?? nil
+            if text == nil, let data = (try? await m.load(.dataValue)) ?? nil, data.count < 512 { text = String(data: data, encoding: .utf8) }
+            if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters)), !t.isEmpty { return t }
+        }
+        return nil
+    }
+
+    /// The file track a media selection option stands for (nil for HLS renditions).
+    private static func trackID(of option: AVMediaSelectionOption) -> CMPersistentTrackID? {
+        ((option.propertyList() as? [String: Any])?["MediaSelectionOptionsPersistentID"] as? NSNumber)?.int32Value
+    }
+
+    /// The name of the file track behind an option, for options AVFoundation gives no title (see `title(of:)`).
+    private func trackTitle(for option: AVMediaSelectionOption) async -> String? {
+        guard let id = Self.trackID(of: option), let asset = player.currentItem?.asset,
+              let track = ((try? await asset.load(.tracks)) ?? []).first(where: { $0.trackID == id }) else { return nil }
+        return await Self.title(of: track)
+    }
+
     /// Shared description of a media option; accessibility characteristics feed the "non udenti" / audiodescrizione variants.
     /// The label is the option's own title (the track's name, HLS `NAME`), not AVFoundation's display name: that one
     /// is the language in the device's language ("Lingua sconosciuta" for every track without a tag).
-    private static func info(_ i: Int, _ o: AVMediaSelectionOption, _ group: AVMediaSelectionGroup?) async -> TrackInfo {
-        let name = await title(in: o.commonMetadata)
+    private func info(_ i: Int, _ o: AVMediaSelectionOption, _ group: AVMediaSelectionGroup?) async -> TrackInfo {
+        var name = await Self.title(in: o.commonMetadata)
+        if name == nil { name = await trackTitle(for: o) }
         var label = name ?? ""
         if name == nil, o.mediaType == .closedCaption {
             label = "CC" // the captions inside the video stream: no title, no language
@@ -499,7 +542,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         guard let (group, options) = await options(for: .legible), let item = player.currentItem else { return [] }
         let selected = item.currentMediaSelection.selectedMediaOption(in: group)
         var infos: [TrackInfo] = []
-        for (i, o) in options.enumerated() { infos.append(await Self.info(i, o, group)) }
+        for (i, o) in options.enumerated() { infos.append(await info(i, o, group)) }
         let selectedId = options.firstIndex { $0 == selected }.map(String.init)
         let kept = Tracks.shared.distinct(tracks: infos, selectedId: selectedId)
         return kept.enumerated().map { n, t in
@@ -514,7 +557,20 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
             guard let item = player.currentItem, let trackID = Int32(id.dropFirst(Self.trackPrefix.count)) else { return }
             let tracks = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
             guard tracks.contains(where: { $0.assetTrack?.trackID == trackID }) else { return }
-            tracks.forEach { $0.isEnabled = $0.assetTrack?.trackID == trackID }
+            Task {
+                let selection = await options(for: .audible)
+                guard player.currentItem === item else { return }
+                if let (group, options) = selection, let option = options.first(where: { Self.trackID(of: $0) == trackID }) {
+                    // One of the group's alternatives: AVPlayer's own selection (it also reaches AirPlay), and
+                    // silence for the tracks outside the group, which would otherwise keep playing on top of it.
+                    let grouped = Set(options.compactMap(Self.trackID(of:)))
+                    item.select(option, in: group)
+                    for t in tracks { if let id = t.assetTrack?.trackID, !grouped.contains(id) { t.isEnabled = false } }
+                } else {
+                    // Outside the group (or no group): this track alone. Disabling the group's tracks empties its selection.
+                    tracks.forEach { $0.isEnabled = $0.assetTrack?.trackID == trackID }
+                }
+            }
             return
         }
         guard !id.hasPrefix(MuxedAudioProbe.idPrefix) else { return } // not ours to play: see `needsOtherEngine`

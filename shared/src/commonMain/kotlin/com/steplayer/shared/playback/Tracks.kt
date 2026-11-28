@@ -87,6 +87,8 @@ object Tracks {
         add("sw", "Swahili", "swa", "swahili")
         add("am", "Amarico", "amh", "amharic")
         add("la", "Latino", "lat", "latin")
+        // DVB's code for "the programme's original language" (recordings of TV broadcasts): a name, no aliases.
+        NAMES["qaa"] = "Lingua originale"
     }
 
     private val ROLE_WORDS = mapOf(
@@ -102,20 +104,36 @@ object Tracks {
         return ALIASES[t] ?: ALIASES[base] ?: base.takeIf { (it.length == 2 || it.length == 3) && it.all(Char::isLetter) }
     }
 
+    /** Codec and format names whose parts read like language codes: "HE-AAC" (Hebrew), "DTS-ES" (Spanish). */
+    private val FORMAT_WORDS = Regex("(?i)he[- ]?aac|dts[- ]?es")
+    private val WORD = Regex("\\p{L}+")
+
     /**
-     * The track's language: its tag, or — when the stream has none — read from its name ("English",
-     * "Track 1 - [Italian]", "ITA AC3 5.1"). Null when unknown.
+     * The languages a track's name spells out, in order of appearance. Only unambiguous words count: full
+     * language names ("Track 1 - [Italian]") or codes written in capitals ("ITA AC3 5.1", [codeLength] letters).
+     * Lower-case short words ("per", "may", "cat") are ordinary words.
+     */
+    private fun namedLanguages(label: String, codeLength: IntRange): List<String> =
+        WORD.findAll(label.replace(FORMAT_WORDS, " ")).mapNotNull { m ->
+            val w = m.value
+            ALIASES[w.lowercase()]?.takeIf { w.length >= 4 || (w.length in codeLength && w == w.uppercase()) }
+        }.distinct().toList()
+
+    /**
+     * The track's language. Its tag, unless its name spells out exactly one other language: the tag is often
+     * just the muxer's default ("eng" on every track of a Matroska file made without language settings) while
+     * the name ("Italiano AC3 5.1", "ITA") was written by a person. Without a tag the name alone decides
+     * ("English", "Track 1 - [Italian]", "ITA AC3 5.1"). Null when unknown.
      */
     fun languageOf(track: TrackInfo): String? {
-        normalize(track.language)?.let { return it }
-        val label = track.label?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        ALIASES[label.lowercase()]?.let { return it } // the whole name is a language: "English", "ita"
-        // Inside a longer name only unambiguous words count: full language names ("Track 1 - [Italian]") or
-        // codes written in capitals ("ITA AC3 5.1"). Lower-case short words ("per", "may", "cat") are ordinary words.
-        return Regex("\\p{L}+").findAll(label).map { it.value }.firstNotNullOfOrNull { w ->
-            val code = ALIASES[w.lowercase()] ?: return@firstNotNullOfOrNull null
-            code.takeIf { w.length >= 4 || (w.length in 2..3 && w == w.uppercase()) }
+        val tagged = normalize(track.language)
+        val label = track.label?.trim()?.takeIf { it.isNotEmpty() } ?: return tagged
+        if (tagged == null) {
+            ALIASES[label.lowercase()]?.let { return it } // the whole name is a language: "English", "ita"
+            return namedLanguages(label, 2..3).firstOrNull()
         }
+        // Against a tag only three-letter codes and full names count, and never "Latino" (Latin American Spanish).
+        return namedLanguages(label, 3..3).filter { it != "la" }.singleOrNull() ?: tagged
     }
 
     fun roleOf(track: TrackInfo): TrackRole {
@@ -135,7 +153,8 @@ object Tracks {
             when (track.channelCount) {
                 6 -> add("5.1"); 8 -> add("7.1"); 2 -> add("Stereo"); 1 -> add("Mono")
             }
-            when (roleOf(track)) {
+            // A track shown by its own name already says what it is ("Commento del regista", not "... · commento").
+            if (lang != null) when (roleOf(track)) {
                 TrackRole.SDH -> add("non udenti"); TrackRole.COMMENTARY -> add("commento"); TrackRole.DESCRIPTION -> add("audiodescrizione")
                 TrackRole.MAIN -> Unit
             }

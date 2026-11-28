@@ -116,7 +116,8 @@ enum TrackListing {
     /// "Italiano", "English", "ITA": a title that is just the name or the code of a language the shared rules know.
     static func isLanguageName(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespaces)
-        guard t.count >= 3, let code = Tracks.shared.normalize(tag: t) else { return false }
+        // One word of letters: "HE-AAC 2.0" is a codec, not Hebrew (a tag may have a region, "he-IL"; a name doesn't).
+        guard t.count >= 3, t.allSatisfy(\.isLetter), let code = Tracks.shared.normalize(tag: t) else { return false }
         return code.count == 2 // unknown three-letter words stay as they are ("aac"), known ones become "it"
     }
 
