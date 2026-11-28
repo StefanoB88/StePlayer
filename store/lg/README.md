@@ -1,7 +1,7 @@
 # LG Content Store (webOS TV) — materiali
 
 L'app per TV LG usa lo stesso codice dell'app Samsung (`tizenApp/`): la piattaforma viene riconosciuta all'avvio.
-- **Identificativo:** ID app `com.steplayer.app`, versione 1.0.0.
+- **Identificativo:** ID app `com.steplayer.app`, versione 1.0.1.
 - **Televisori supportati:** webOS 4.0 e successivi (TV del 2018 in poi).
 - **Lingue:** italiano se il televisore è impostato in italiano, inglese con ogni altra lingua. LG chiede l'inglese
   per le app distribuite in più paesi. I testi inglesi sono in `tizenApp/src/i18n/en/`; `npm test` segnala ogni
@@ -10,8 +10,8 @@ L'app per TV LG usa lo stesso codice dell'app Samsung (`tizenApp/`): la piattafo
 ## File
 | File | A cosa serve |
 | --- | --- |
-| `tizenApp/dist/webos-uhd/com.steplayer.app_1.0.0_all.ipk` | Pacchetto per le TV Ultra HD, grafica a 1920×1080 (`npm run package:webos`) |
-| `tizenApp/dist/webos-fhd/com.steplayer.app_1.0.0_all.ipk` | Pacchetto per le TV Full HD, grafica a 1280×720: stessa app, interfaccia ridotta a 2/3 |
+| `tizenApp/dist/webos-uhd/com.steplayer.app_1.0.1_all.ipk` | Pacchetto per le TV Ultra HD, grafica a 1920×1080 (`npm run package:webos`) |
+| `tizenApp/dist/webos-fhd/com.steplayer.app_1.0.1_all.ipk` | Pacchetto per le TV Full HD, grafica a 1280×720: stessa app, interfaccia ridotta a 2/3 |
 | `description.md` | Descrizioni per lo store in inglese (predefinita), italiano e russo, senza nomi di altre aziende |
 | `self-checklist.md` | Risultati della Self-Checklist 5.0, da copiare nel modello Excel di LG |
 | `ux-scenario.md`, `StePlayer-UX-Scenario.pdf` | Documento "UX scenario" richiesto dal Seller Lounge; il PDF si rigenera con `make-ux-pdf.py` (istruzioni in testa al file) |
