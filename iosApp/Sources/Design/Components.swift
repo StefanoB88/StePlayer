@@ -154,6 +154,12 @@ struct WideCard: View {
     var progress: Double?
     var live = false
     var fitImage = false
+    /// Phones / tablets: a small "X" in the top-right corner of the artwork calls this ("Continua a guardare").
+    /// Not drawn on Apple TV, where the card offers removal with a long press instead (context menu).
+    var onRemove: (() -> Void)?
+    /// Focus binding of the card's button (value = `focusID`): lets a row hand the focus on (Apple TV).
+    var focus: FocusState<String?>.Binding?
+    var focusID: String = ""
     let action: () -> Void
 
     var body: some View {
@@ -174,12 +180,44 @@ struct WideCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
             .pressStyle(radius: Theme.cardRadius)
+            .modifier(OptionalFocus(focus: focus, id: focusID))
+            .overlay(alignment: .topTrailing) {
+                if let onRemove, !Theme.isTV { RemoveBadge(action: onRemove) }
+            }
             Spacer().frame(height: 8)
             Text(title).font(AppFont.titleSmall).foregroundStyle(Theme.textPrimary).lineLimit(1)
             if let subtitle {
                 Text(subtitle).font(AppFont.bodySmall).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
         }
+    }
+}
+
+/// `.focused(binding, equals: id)` when a binding is given.
+struct OptionalFocus<Value: Hashable>: ViewModifier {
+    let focus: FocusState<Value?>.Binding?
+    let id: Value
+    func body(content: Content) -> some View {
+        if let focus { content.focused(focus, equals: id) } else { content }
+    }
+}
+
+/// The "X" on a "Continua a guardare" card: a 28 pt dark circle, with a 44 pt touch area.
+private struct RemoveBadge: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(Color.black.opacity(0.6), in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(radius: 22, scale: 1.0, circle: true))
+        .accessibilityLabel("Rimuovi da Continua a guardare")
     }
 }
 

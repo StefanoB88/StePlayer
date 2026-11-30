@@ -204,6 +204,17 @@ final class PlayerViewModel {
         return all[i + 1]
     }
 
+    /// The episode before this one in the same order as `nextEpisode` (across seasons).
+    var previousEpisode: Episode? {
+        guard case let .episode(_, e, all) = item, let i = all.firstIndex(where: { $0.id == e.id }), i > 0 else { return nil }
+        return all[i - 1]
+    }
+
+    var isEpisode: Bool {
+        if case .episode = item { return true }
+        return false
+    }
+
     // MARK: Start / teardown
 
     /// Opens the current item. Safe to call repeatedly: cancels any in-flight start.
@@ -889,14 +900,31 @@ final class PlayerViewModel {
     func playNextEpisode() {
         countdownTask?.cancel()
         nextEpisodeCountdown = nil
-        guard case let .episode(s, _, all) = item, let next = nextEpisode else { return }
-        saveProgress(finished: true)
-        item = .episode(s, next, all: all)
+        guard let next = nextEpisode else { return }
+        // The current episode counts as watched (also when skipped with the button): it leaves "Continua a guardare".
+        switchEpisode(to: next, finished: true)
+    }
+
+    /// "Episodio precedente" button: the current episode keeps its position, the previous one resumes where it was
+    /// left (or from the start when it was finished).
+    func playPreviousEpisode() {
+        countdownTask?.cancel()
+        nextEpisodeCountdown = nil
+        guard let previous = previousEpisode else { return }
+        switchEpisode(to: previous, finished: false)
+    }
+
+    private func switchEpisode(to episode: Episode, finished: Bool) {
+        guard case let .episode(s, _, all) = item else { return }
+        PlaybackErrorText.note("episode switch: \(episode.id) (finished current: \(finished))")
+        saveProgress(finished: finished)
+        item = .episode(s, episode, all: all)
         nextEpisodeDeclined = false
         resumeAt = nil
         forceVLC = false
         resetTrackChoices()
         retryPolicy.reset()
+        // start() bumps the start token and tears the current engine down before opening the new episode.
         Task { await start() }
     }
 

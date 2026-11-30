@@ -82,6 +82,8 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model = HomeModel()
     @State private var dismissedNotices: Set<String> = []
+    /// Apple TV: the focused "Continua a guardare" card, so a removal hands the focus to its neighbour.
+    @FocusState private var focusedCard: String?
 
     private var wide: Bool { Theme.isTV || sizeClass == .regular }
 
@@ -134,14 +136,15 @@ struct HomeView: View {
                     SectionHeader(title: "Continua a guardare")
                     row {
                         ForEach(model.continueWatching, id: \.cardId) { p in
-                            WideCard(title: p.title, imageURL: p.image, subtitle: p.subtitle, progress: Double(p.fraction)) {
+                            WideCard(title: p.title, imageURL: p.image, subtitle: p.subtitle, progress: Double(p.fraction),
+                                     onRemove: { removeFromContinueWatching(p) }, focus: $focusedCard, focusID: p.cardId) {
                                 Task { await app.playProgress(p) }
                             }
                             .frame(width: wide ? 300 : 240)
+                            // Long press: on Apple TV (hold the select button) the only way to remove; on phones a
+                            // second way next to the "X".
                             .contextMenu {
-                                Button("Rimuovi", systemImage: "xmark") {
-                                    Task { _ = try? await app.core.library.removeProgress(sourceId: p.sourceId, type: p.type, itemId: p.itemId) }
-                                }
+                                Button("Rimuovi da Continua a guardare", systemImage: "xmark") { removeFromContinueWatching(p) }
                             }
                         }
                     }
@@ -199,6 +202,31 @@ struct HomeView: View {
     }
 
     private func noticeKey(_ n: ExpiryNotice) -> String { "\(n.sourceId):\(n.daysLeft):\(n.expired)" }
+
+    /// "X" / long press on a "Continua a guardare" card: the saved position goes, the row updates from the flow.
+    private func removeFromContinueWatching(_ p: WatchProgress) {
+        let list = model.continueWatching
+        // The card after it (or before it, at the end of the row) takes the focus on Apple TV. With no card left
+        // the focus engine moves on to the nearest row.
+        let neighbour = list.firstIndex { $0.cardId == p.cardId }.flatMap { i -> String? in
+            if i + 1 < list.count { return list[i + 1].cardId }
+            return i > 0 ? list[i - 1].cardId : nil
+        }
+        withAnimation(.easeOut(duration: 0.2)) {
+            model.continueWatching.removeAll { $0.cardId == p.cardId }
+        }
+        if Theme.isTV, let neighbour {
+            // After the context menu has gone (it gives the focus back to the removed card, i.e. to nothing).
+            Task { @MainActor in
+                for delay in [350, 400, 500] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    if focusedCard == neighbour { return }
+                    focusedCard = neighbour
+                }
+            }
+        }
+        Task { _ = try? await app.core.library.removeProgress(sourceId: p.sourceId, type: p.type, itemId: p.itemId) }
+    }
 
     /// "Aggiorna": re-downloads channels, movies, series and TV guide of the active list,
     /// behind the blocking progress popup (RootView `SyncProgressOverlay`).

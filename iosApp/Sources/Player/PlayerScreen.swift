@@ -261,7 +261,7 @@ private struct IOSPlayerContent: View {
         .task {
             // STEPLAYER_DEMO_SCRIPT="6:zap,0.7:zap,5:toggle,1:seek=-0,3:state": timed player actions, each
             // "<seconds to wait>:<action>", logged with the player's state (lifecycle checks without touches).
-            // Actions: zap, toggle, seek=<s> (negative: from the end), cancelnext, next, pip, sleep=<minutes>,
+            // Actions: zap, toggle, seek=<s> (negative: from the end), cancelnext, next, prev, pip, sleep=<minutes>,
             // close, reopen (close, then the same item again 0.6 s later), state.
             guard let script = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_SCRIPT"], !Self.demoScriptStarted else { return }
             Self.demoScriptStarted = true // once per launch: not again in a player reopened by the script
@@ -284,6 +284,7 @@ private struct IOSPlayerContent: View {
                         if let s = Double(value) { vm.seek(to: value.hasPrefix("-") ? vm.duration + s : s) }
                     case "cancelnext": vm.cancelNextEpisode()
                     case "next": vm.playNextEpisode()
+                    case "prev": vm.playPreviousEpisode()
                     case "pip": pip()
                     case "sleep": vm.setSleepTimer(minutes: Int(action.dropFirst(6)))
                     case "close": close()
@@ -470,13 +471,21 @@ private struct IOSPlayerContent: View {
     }
 
     private var centre: some View {
-        HStack(spacing: 28) {
+        // Episodes: previous / next episode on the outside (Netflix / YouTube). Tighter spacing so the five buttons
+        // fit a 375 pt wide phone in portrait.
+        HStack(spacing: vm.isEpisode ? 16 : 28) {
+            if vm.isEpisode {
+                EpisodeStepButton(forward: false, size: 48, enabled: vm.previousEpisode != nil) { vm.playPreviousEpisode(); poke() }
+            }
             if canSeek {
                 RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 56, tint: .white) { skipTaps += 1; vm.seek(by: -10); poke() }
             }
             PlayPauseButton(isPlaying: vm.isPlaying, buffering: vm.spinnerVisible) { vm.togglePlay(); poke() }
             if canSeek {
                 RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 56, tint: .white) { skipTaps += 1; vm.seek(by: 10); poke() }
+            }
+            if vm.isEpisode {
+                EpisodeStepButton(forward: true, size: 48, enabled: vm.nextEpisode != nil) { vm.playNextEpisode(); poke() }
             }
         }
         .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: skipTaps)
@@ -879,6 +888,189 @@ private struct SeekBar: View {
 }
 #endif
 
+#if os(tvOS)
+/// Hold-to-scrub on the VLC player's seek bar (Siri Remote): a click on the left / right of the remote seeks ∓10 s;
+/// held, the position moves on (10 s steps, 30 s after 1.5 s, 60 s after 3 s) on the bar only, and the video makes
+/// one real seek on release (a stream over the network is never asked to follow every step).
+@MainActor
+@Observable
+final class TVHoldScrubber {
+    /// Where the bar shows the thumb while an arrow is held (nil: the playback position).
+    private(set) var target: Double?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var forward = true
+    @ObservationIgnored private var pressed = false
+
+    func began(forward: Bool, vm: PlayerViewModel) {
+        task?.cancel()
+        self.forward = forward
+        pressed = true
+        vm.interaction()
+        let start = Date()
+        let base = vm.currentTime
+        task = Task { [weak self] in
+            // A click is shorter than this: it stays a ∓10 s seek.
+            try? await Task.sleep(for: .milliseconds(400))
+            var position = base
+            while let self, !Task.isCancelled, self.pressed {
+                let held = Date().timeIntervalSince(start)
+                let step: Double = held < 1.5 ? 10 : (held < 3 ? 30 : 60)
+                position = min(max(0, position + (self.forward ? step : -step)), max(0, vm.duration - 1))
+                self.target = position
+                vm.interaction()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    func ended(vm: PlayerViewModel) {
+        guard pressed else { return }
+        pressed = false
+        task?.cancel()
+        task = nil
+        if let target {
+            PlaybackErrorText.note("tv hold scrub: seek to \(Int(target)) s")
+            vm.seek(to: target)
+            self.target = nil
+        } else {
+            vm.seek(by: forward ? 10 : -10)
+        }
+    }
+
+    func cancel() {
+        pressed = false
+        task?.cancel()
+        task = nil
+        target = nil
+    }
+}
+
+/// The VLC player's seek bar, focusable like the system player's: left / right click ∓10 s, held = scrub,
+/// select = play / pause, up / down move focus as usual.
+private struct TVSeekBar: View {
+    @Bindable var vm: PlayerViewModel
+    let scrubber: TVHoldScrubber
+    var focus: FocusState<Bool>.Binding
+    @State private var focused = false
+
+    var body: some View {
+        let position = scrubber.target ?? vm.currentTime
+        let total = max(vm.duration, 1)
+        VStack(alignment: .leading, spacing: 10) {
+            GeometryReader { geo in
+                let x = geo.size.width * min(max(position / total, 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.25)).frame(height: focused ? 10 : 6)
+                    Capsule().fill(Theme.primary).frame(width: max(0, x), height: focused ? 10 : 6)
+                    if focused {
+                        Circle().fill(.white).frame(width: 26, height: 26).offset(x: x - 13)
+                    }
+                    if let target = scrubber.target {
+                        Text(Fmt.clock(target)).monospacedDigit()
+                            .font(AppFont.titleMedium).foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .fixedSize()
+                            .offset(x: min(max(x - 60, 0), max(0, geo.size.width - 120)), y: -50)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .frame(height: 26)
+            HStack {
+                Text(Fmt.clock(position)).monospacedDigit()
+                Spacer()
+                Text(Fmt.clock(vm.duration)).monospacedDigit()
+            }
+            .font(AppFont.labelLarge).foregroundStyle(.white)
+        }
+        .padding(.vertical, 8)
+        .background {
+            TVPressCatcher(
+                onFocus: { focused = $0; if !$0 { scrubber.ended(vm: vm) } },
+                onArrow: { forward, down in down ? scrubber.began(forward: forward, vm: vm) : scrubber.ended(vm: vm) },
+                onSelect: { vm.togglePlay() })
+            .focused(focus)
+        }
+        .animation(.easeOut(duration: 0.15), value: focused)
+        .accessibilityElement()
+        .accessibilityLabel("Posizione")
+        .accessibilityValue(Fmt.clock(position))
+        .onDisappear { scrubber.cancel() }
+    }
+}
+
+/// A focusable UIKit view that reports the left / right arrow presses (began and ended: SwiftUI's onMoveCommand
+/// only reports a direction, not how long it is held) and select. Up / down go on to the focus engine.
+private struct TVPressCatcher: UIViewRepresentable {
+    let onFocus: (Bool) -> Void
+    let onArrow: (_ forward: Bool, _ down: Bool) -> Void
+    let onSelect: () -> Void
+
+    func makeUIView(context: Context) -> CatcherView { CatcherView() }
+    func updateUIView(_ view: CatcherView, context: Context) {
+        view.onFocus = onFocus
+        view.onArrow = onArrow
+        view.onSelect = onSelect
+    }
+
+    final class CatcherView: UIView {
+        var onFocus: ((Bool) -> Void)?
+        var onArrow: ((Bool, Bool) -> Void)?
+        var onSelect: (() -> Void)?
+
+        override var canBecomeFocused: Bool { true }
+
+        override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+            super.didUpdateFocus(in: context, with: coordinator)
+            if context.nextFocusedView === self { onFocus?(true) } else if context.previouslyFocusedView === self { onFocus?(false) }
+        }
+
+        private func arrow(_ presses: Set<UIPress>) -> Bool? {
+            for p in presses {
+                if p.type == .leftArrow { return false }
+                if p.type == .rightArrow { return true }
+            }
+            return nil
+        }
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let forward = arrow(presses) { onArrow?(forward, true); return }
+            if presses.contains(where: { $0.type == .select }) { return }
+            super.pressesBegan(presses, with: event)
+        }
+
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let forward = arrow(presses) { onArrow?(forward, false); return }
+            if presses.contains(where: { $0.type == .select }) { onSelect?(); return }
+            super.pressesEnded(presses, with: event)
+        }
+
+        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let forward = arrow(presses) { onArrow?(forward, false); return }
+            if presses.contains(where: { $0.type == .select }) { return }
+            super.pressesCancelled(presses, with: event)
+        }
+    }
+}
+#endif
+
+/// "Episodio precedente" / "Episodio successivo" next to the ±10 s buttons (iOS and tvOS). Without an episode in
+/// that direction it stays in place, dimmed and disabled (not focusable on tvOS), so the row never shifts.
+private struct EpisodeStepButton: View {
+    let forward: Bool
+    var size: CGFloat
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        RoundIconButton(symbol: forward ? "forward.end.fill" : "backward.end.fill",
+                        label: forward ? "Episodio successivo" : "Episodio precedente", size: size, tint: .white, action: action)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.35)
+    }
+}
+
 // MARK: - tvOS
 
 #if os(tvOS)
@@ -973,7 +1165,10 @@ private struct TVPlayerController: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
         if vc.player !== player { vc.player = player }
         vc.transportBarCustomMenuItems = Self.menu(vm, diagnose: diagnose)
-        if vm.nextEpisode != nil, !vm.isLive {
+        // Only in the last seconds (next-episode countdown): a contextual action is shown with focus, and while it was
+        // up for the whole episode it took the remote's clicks and held arrows away from the transport bar (no ±10 s,
+        // no scrubbing). The transport bar has "Episodio successivo" the rest of the time.
+        if vm.nextEpisode != nil, !vm.isLive, vm.nextEpisodeCountdown != nil {
             vc.contextualActions = [UIAction(title: "Prossimo episodio", image: UIImage(systemName: "forward.end.fill")) { _ in
                 vm.playNextEpisode()
             }]
@@ -985,6 +1180,14 @@ private struct TVPlayerController: UIViewControllerRepresentable {
     /// Transport-bar menus (Android "Opzioni"): channel list, last channel, sleep timer, sync, stats, diagnosis.
     @MainActor static func menu(_ vm: PlayerViewModel, diagnose: @escaping () -> Void) -> [UIMenuElement] {
         var items: [UIMenuElement] = []
+        // Episodes: previous / next episode as the first transport-bar buttons (the native bar has no ±10 s buttons:
+        // a click on the left / right of the remote does that). Dimmed when there is no episode that way.
+        if vm.isEpisode {
+            items.append(UIAction(title: "Episodio precedente", image: UIImage(systemName: "backward.end.fill"),
+                                  attributes: vm.previousEpisode == nil ? .disabled : []) { _ in vm.playPreviousEpisode() })
+            items.append(UIAction(title: "Episodio successivo", image: UIImage(systemName: "forward.end.fill"),
+                                  attributes: vm.nextEpisode == nil ? .disabled : []) { _ in vm.playNextEpisode() })
+        }
         // Also the tracks the system panel doesn't know: a file's tracks outside an alternate group, the audio
         // streams muxed in a channel's HLS segments (played by reopening the stream with VLC).
         if vm.audioTracks.count > 1 {
@@ -1127,6 +1330,8 @@ private struct TVCustomPlayer: View {
     @Bindable var vm: PlayerViewModel
     let engine: PlayerEngine
     let close: () -> Void
+    @State private var holdScrub = TVHoldScrubber()
+    @FocusState private var seekBarFocused: Bool
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -1134,12 +1339,7 @@ private struct TVCustomPlayer: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text(vm.title).font(AppFont.titleLarge).foregroundStyle(.white)
                 if !vm.isLive && vm.duration > 0 {
-                    HStack {
-                        Text(Fmt.clock(vm.currentTime)).monospacedDigit()
-                        ProgressBar(progress: vm.currentTime / max(vm.duration, 1), height: 6)
-                        Text(Fmt.clock(vm.duration)).monospacedDigit()
-                    }
-                    .font(AppFont.labelLarge).foregroundStyle(.white)
+                    TVSeekBar(vm: vm, scrubber: holdScrub, focus: $seekBarFocused)
                 }
                 HStack(spacing: 30) {
                     if vm.isLive {
@@ -1148,9 +1348,16 @@ private struct TVCustomPlayer: View {
                         RoundIconButton(symbol: "chevron.down", label: "Canale precedente", size: 76, tint: .white) { vm.zap(-1) }
                         RoundIconButton(symbol: "list.bullet", label: "Canali", size: 76, tint: .white) { vm.showChannelList = true }
                     } else {
+                        // Focus order left → right: previous episode, −10, play/pause, +10, next episode.
+                        if vm.isEpisode {
+                            EpisodeStepButton(forward: false, size: 76, enabled: vm.previousEpisode != nil) { vm.playPreviousEpisode() }
+                        }
                         RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 76, tint: .white) { vm.seek(by: -10) }
                         playPause
                         RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 76, tint: .white) { vm.seek(by: 10) }
+                        if vm.isEpisode {
+                            EpisodeStepButton(forward: true, size: 76, enabled: vm.nextEpisode != nil) { vm.playNextEpisode() }
+                        }
                     }
                     if vm.audioTracks.count > 1 {
                         RoundIconButton(symbol: "music.note", label: "Audio", size: 76, tint: .white) { vm.showAudioPanel = true }
@@ -1164,6 +1371,13 @@ private struct TVCustomPlayer: View {
             .padding(60)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        }
+        // VOD: the seek bar has the first focus, as in the system player (held arrows scrub at once).
+        .defaultFocus($seekBarFocused, true)
+        // Another episode: focus back on the seek bar. The episode button just pressed can turn disabled (first / last
+        // episode) and a disabled button must not keep the focus.
+        .onChange(of: "\(vm.previousEpisode?.id ?? "-")|\(vm.nextEpisode?.id ?? "-")") { _, _ in
+            if !vm.isLive && vm.duration > 0 { seekBarFocused = true }
         }
         .onPlayPauseCommand { vm.togglePlay() }
         .onMoveCommand { direction in

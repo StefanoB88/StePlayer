@@ -102,6 +102,12 @@ struct MainShell: View {
                 HStack(spacing: 0) {
                     NavRail()
                     content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        #if os(tvOS)
+                        // "Right" from the rail must always enter the page, even when nothing in it is level with
+                        // the focused rail item (Home with the hero: its button sits lower, "Aggiorna" higher, and
+                        // the press did nothing).
+                        .focusSection()
+                        #endif
                 }
             } else {
                 content
