@@ -53,6 +53,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -329,7 +337,13 @@ fun AddSourceScreen(editId: Long?, onBack: (() -> Unit)?, onSaved: (Long, Boolea
                         KeyboardType.Password,
                         visual = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailing = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
+                            // Android TV: the eye inside the field trapped D-pad focus (DOWN/LEFT did nothing, so
+                            // "Salva e connetti" couldn't be reached with the remote). Not focusable on TV: the
+                            // system keyboard already shows what is typed.
+                            IconButton(
+                                onClick = { showPassword = !showPassword },
+                                modifier = Modifier.focusProperties { canFocus = !isTv },
+                            ) {
                                 Icon(
                                     if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                     stringResource(if (showPassword) R.string.hide_password else R.string.show_password),
@@ -427,14 +441,25 @@ private fun Field(
     visual: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val isTv = com.steplayer.app.ui.theme.LocalIsTv.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    // TV: read-only (no keyboard, no input session) until OK is pressed on the focused field.
+    var editing by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
         singleLine = true,
+        readOnly = isTv && !editing,
         visualTransformation = visual,
         trailingIcon = trailing,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Next, autoCorrectEnabled = false),
+        // Android TV: the keyboard opened as soon as D-pad focus reached a field, and UP/DOWN stayed inside it
+        // (closing the keyboard left focus stuck): the form couldn't be crossed with the remote. On TV the keyboard
+        // opens with OK only, and UP/DOWN move to the previous / next element.
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboard, imeAction = ImeAction.Next, autoCorrectEnabled = false, showKeyboardOnFocus = !isTv,
+        ),
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Palette.Accent,
@@ -445,7 +470,21 @@ private fun Field(
             focusedLabelColor = Palette.Accent,
             unfocusedLabelColor = Palette.TextSecondary,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(
+            if (!isTv) Modifier else Modifier
+                .onFocusChanged { if (!it.isFocused) editing = false }
+                .onPreviewKeyEvent { e ->
+                    when (e.key) {
+                        Key.DirectionDown -> e.type == KeyEventType.KeyDown && focusManager.moveFocus(FocusDirection.Down)
+                        Key.DirectionUp -> e.type == KeyEventType.KeyDown && focusManager.moveFocus(FocusDirection.Up)
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                            if (e.type == KeyEventType.KeyUp) { editing = true; keyboardController?.show() }
+                            true
+                        }
+                        else -> false
+                    }
+                },
+        ),
     )
 }
 

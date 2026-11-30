@@ -196,6 +196,11 @@
     <string name="aspect_zoom">Zoom</string>
     <string name="speed">Velocità</string>
     <string name="next_episode">Prossimo episodio</string>
+    <string name="previous_episode_button">Episodio precedente</string>
+    <string name="next_episode_button">Episodio successivo</string>
+    <string name="remove_continue">Rimuovi da Continua a guardare</string>
+    <string name="remove_continue_q">Rimuovi da Continua a guardare?</string>
+    <string name="remove">Rimuovi</string>
     <string name="next_episode_in">Prossimo episodio tra %1$d s</string>
     <string name="play_now">Riproduci ora</string>
     <string name="rewind_10">Indietro 10 secondi</string>

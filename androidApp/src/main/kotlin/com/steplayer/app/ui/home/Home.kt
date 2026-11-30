@@ -45,6 +45,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.steplayer.app.ui.components.focusHighlight
+import com.steplayer.app.ui.components.requestFocusWhenReady
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -178,6 +190,11 @@ class HomeViewModel(private val app: StePlayerApp) : ViewModel() {
         app.userSync.start(id)
     }
 
+    /** "Continua a guardare": forget the progress of [p] (the row updates from the progress flow). */
+    fun removeFromContinue(p: WatchProgress) {
+        app.appScope.launch { runCatching { core.library.removeProgress(p.sourceId, p.type, p.itemId) } }
+    }
+
     fun switchSource(id: Long) = viewModelScope.launch {
         core.sources.setActive(id)
         app.appScope.launch { runCatching { core.sync.syncIfStale(id) } }
@@ -195,6 +212,20 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
     val wide = isTv || LocalConfiguration.current.screenWidthDp >= 600
     val posterWidth = if (wide) 150.dp else 118.dp
     val wideWidth = if (wide) 300.dp else 240.dp
+    // TV: card waiting for the "Rimuovi da Continua a guardare?" confirmation (long press on OK).
+    var confirmRemove by remember { mutableStateOf<WatchProgress?>(null) }
+    // TV: after a removal, focus goes to the card now at this index (or the next row when the row is empty).
+    var refocusIndex by remember { mutableStateOf<Int?>(null) }
+    val cwFocus = remember { mutableMapOf<String, FocusRequester>() }
+    val afterCwFocus = remember { FocusRequester() }
+    val cwKey = { p: WatchProgress -> "${p.sourceId}:${p.type}:${p.itemId}" }
+    LaunchedEffect(state.continueWatching) {
+        val i = refocusIndex ?: return@LaunchedEffect
+        refocusIndex = null
+        val list = state.continueWatching
+        if (list.isNotEmpty()) cwFocus[cwKey(list[i.coerceAtMost(list.lastIndex)])]?.requestFocusWhenReady()
+        else afterCwFocus.requestFocusWhenReady()
+    }
 
     Box(Modifier.fillMaxSize().background(Palette.Background)) {
         if (state.isEmpty) {
@@ -225,10 +256,19 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
                         state = rememberRecencyRowState("${first.sourceId}:${first.type}:${first.itemId}"),
                         contentPadding = PaddingValues(horizontal = Dimens.Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(state.continueWatching, key = { "${it.sourceId}:${it.type}:${it.itemId}" }, contentType = { "wide" }) { p ->
+                        items(state.continueWatching, key = cwKey, contentType = { "wide" }) { p ->
+                            val focus = remember { FocusRequester() }
+                            DisposableEffect(p) {
+                                cwFocus[cwKey(p)] = focus
+                                onDispose { cwFocus.remove(cwKey(p)) }
+                            }
                             WideCard(
                                 title = p.title, imageUrl = p.image, subtitle = p.subtitle,
                                 progress = p.fraction, modifier = Modifier.width(wideWidth),
+                                cardModifier = Modifier.focusRequester(focus),
+                                onLongClick = if (isTv) ({ confirmRemove = p }) else null,
+                                onRemove = if (isTv) null else ({ vm.removeFromContinue(p) }),
+                                removeLabel = stringResource(R.string.remove_continue),
                                 onClick = { actions.playProgress(p) },
                             )
                         }
@@ -246,6 +286,7 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
                             WideCard(
                                 title = p.title, imageUrl = p.image, live = true, fitImage = true,
                                 modifier = Modifier.width(if (wide) 220.dp else 170.dp),
+                                cardModifier = if (p === state.recentChannels.first()) Modifier.focusRequester(afterCwFocus) else Modifier,
                                 onClick = { actions.playProgress(p) },
                             )
                         }
@@ -257,7 +298,11 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
                 item(key = "mv", contentType = "row") {
                     LazyRow(contentPadding = PaddingValues(horizontal = Dimens.Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(state.recentMovies, key = { it.id }, contentType = { "poster" }) { m ->
-                            PosterCard(m.name, m.poster, subtitle = m.year?.toString(), rating = Format.rating(m.rating), width = posterWidth) { actions.openMovie(m) }
+                            val first = state.recentChannels.isEmpty() && m === state.recentMovies.first()
+                            PosterCard(
+                                m.name, m.poster, subtitle = m.year?.toString(), rating = Format.rating(m.rating), width = posterWidth,
+                                modifier = if (first) Modifier.focusRequester(afterCwFocus) else Modifier,
+                            ) { actions.openMovie(m) }
                         }
                     }
                 }
@@ -274,6 +319,36 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+    }
+    confirmRemove?.let { p ->
+        val confirmFocus = remember { FocusRequester() }
+        LaunchedEffect(p) { confirmFocus.requestFocusWhenReady() }
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            // OK still held from the long press: its key repeats must not press "Rimuovi" (removed without asking).
+            modifier = Modifier.onPreviewKeyEvent { e ->
+                e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount > 0 &&
+                    (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter)
+            },
+            title = { Text(stringResource(R.string.remove_continue_q)) },
+            text = { Text(listOfNotNull(p.title, p.subtitle).joinToString(" · ")) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        refocusIndex = state.continueWatching.indexOfFirst { cwKey(it) == cwKey(p) }.coerceAtLeast(0)
+                        confirmRemove = null
+                        vm.removeFromContinue(p)
+                    },
+                    modifier = Modifier.focusRequester(confirmFocus).focusHighlight(RoundedCornerShape(50), 1.04f),
+                ) { Text(stringResource(R.string.remove), color = Palette.Live) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = null }, modifier = Modifier.focusHighlight(RoundedCornerShape(50), 1.04f)) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            containerColor = Palette.SurfaceElevated,
+        )
     }
 }
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,7 +39,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -180,6 +186,13 @@ fun WideCard(
     progress: Float? = null,
     live: Boolean = false,
     fitImage: Boolean = false,
+    /** Modifier of the focusable card itself (not the title under it), e.g. a focus requester. */
+    cardModifier: Modifier = Modifier,
+    /** Long press (OK held on the TV remote). */
+    onLongClick: (() -> Unit)? = null,
+    /** Touch screens: a small "X" in the top-right corner calls it ([removeLabel] for accessibility). */
+    onRemove: (() -> Unit)? = null,
+    removeLabel: String? = null,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(Dimens.CardRadius)
@@ -188,9 +201,10 @@ fun WideCard(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .then(cardModifier)
                 .focusHighlight(shape)
                 .clip(shape)
-                .clickable(onClick = onClick),
+                .then(if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick) else Modifier.clickable(onClick = onClick)),
         ) {
             ArtImage(
                 imageUrl, title,
@@ -201,6 +215,22 @@ fun WideCard(
             if (live) LiveBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
             if (progress != null && progress > 0f) {
                 ProgressBar(progress, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp))
+            }
+            if (onRemove != null) {
+                // 40 dp touch target around a 28 dp dark circle, in the corner (the card's own tap area is the rest).
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRemove)
+                        .semantics { contentDescription = removeLabel.orEmpty(); role = Role.Button },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(28.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -367,14 +397,17 @@ fun RoundIconButton(
     size: Dp = 44.dp,
     background: Color = Color.Transparent,
     tint: Color = Palette.TextPrimary,
+    /** false: dimmed, not clickable and (TV) not focusable, keeping its place in the layout. */
+    enabled: Boolean = true,
 ) {
     Box(
         modifier
             .size(size)
+            .alpha(if (enabled) 1f else 0.35f)
             .focusHighlight(CircleShape, 1.1f)
             .clip(CircleShape)
             .background(background)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(size * 0.55f))

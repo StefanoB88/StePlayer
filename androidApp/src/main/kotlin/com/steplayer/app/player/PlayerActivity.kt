@@ -164,10 +164,74 @@ class PlayerActivity : FragmentActivity() {
     // own override as library-restricted (known lint false positive).
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleSeekHold(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN) controller.userInteraction()
         if (event.action == KeyEvent.ACTION_DOWN && handleKey(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN) controller.showControlsIfVisible()
         return super.dispatchKeyEvent(event)
+    }
+
+    // LEFT / RIGHT on the remote (VOD), with the controls hidden or the seek bar focused: a press seeks ∓10 s as
+    // before; holding the key keeps moving the seek bar (10 s steps, 30 s after 1.5 s, 60 s after 3 s, 4 a second),
+    // the video follows like a drag, and the exact seek happens once, when the key is released.
+    private var holdDirection = 0
+    private var holdStartedAt = 0L
+    private var holdLastStep = 0L
+    private var holdTarget = -1L
+
+    private fun handleSeekHold(event: KeyEvent): Boolean {
+        val direction = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> -1
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+            else -> return false
+        }
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    val ui = controller.ui.value
+                    val eligible = ui.canSeek && !ui.drawerOpen && !ui.blocking && ui.nextEpisode == null &&
+                        (!ui.controlsVisible || controller.seekBarFocused)
+                    if (!eligible) { holdDirection = 0; return false }
+                    controller.userInteraction()
+                    controller.seekBy(direction * SEEK_STEP_MS)
+                    controller.showControls()
+                    holdDirection = direction
+                    holdStartedAt = event.downTime
+                    holdLastStep = event.eventTime
+                    holdTarget = -1L
+                    return true
+                }
+                if (holdDirection != direction) return false
+                controller.userInteraction()
+                if (event.eventTime - holdLastStep >= HOLD_STEP_INTERVAL_MS) {
+                    val held = event.eventTime - holdStartedAt
+                    val step = when {
+                        held < 1_500 -> SEEK_STEP_MS
+                        held < 3_000 -> 30_000L
+                        else -> 60_000L
+                    }
+                    val from = if (holdTarget >= 0) holdTarget else controller.position.value.positionMs
+                    holdTarget = (from + direction * step).coerceIn(0, controller.ui.value.durationMs)
+                    holdLastStep = event.eventTime
+                    controller.keyScrub(holdTarget)
+                }
+                return true
+            }
+            KeyEvent.ACTION_UP -> {
+                if (holdDirection != direction) return false
+                endSeekHold()
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Key released (or the window lost focus mid-hold, so the release never comes): commit the chosen position. */
+    private fun endSeekHold() {
+        if (holdDirection == 0) return
+        holdDirection = 0
+        if (holdTarget >= 0) controller.endScrub(holdTarget)
+        holdTarget = -1L
     }
 
     private fun handleKey(event: KeyEvent): Boolean {
@@ -325,6 +389,7 @@ class PlayerActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && ::controller.isInitialized) endSeekHold()
         if (hasFocus) hideSystemBars()
     }
 
@@ -356,6 +421,8 @@ class PlayerActivity : FragmentActivity() {
 
     private companion object {
         const val STATE_POSITION = "resume_position_ms"
+        const val SEEK_STEP_MS = 10_000L
+        const val HOLD_STEP_INTERVAL_MS = 250L
     }
 
     private fun hideSystemBars() {

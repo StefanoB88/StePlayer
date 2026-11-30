@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Add
@@ -80,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -444,6 +446,10 @@ private fun Controls(
             horizontalArrangement = Arrangement.spacedBy(28.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Episodes: previous / next episode on the outside of ∓10 s (dimmed and skipped by the D-pad when there is none).
+            ui.episodeNav?.let { nav ->
+                RoundIconButton(Icons.Rounded.SkipPrevious, stringResource(R.string.previous_episode_button), controller::playPreviousEpisode, size = 56.dp, tint = Color.White, enabled = nav.hasPrevious)
+            }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Replay10, stringResource(R.string.rewind_10), { controller.seekBy(-10_000); controller.showControls() }, size = 56.dp, tint = Color.White)
             // One focus target for both states: on TV the focus used to vanish when the spinner
             // was swapped for the play/pause button (or back) while the controls were open.
@@ -464,6 +470,9 @@ private fun Controls(
                 }
             }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Forward10, stringResource(R.string.forward_10), { controller.seekBy(10_000); controller.showControls() }, size = 56.dp, tint = Color.White)
+            ui.episodeNav?.let { nav ->
+                RoundIconButton(Icons.Rounded.SkipNext, stringResource(R.string.next_episode_button), controller::playNextEpisode, size = 56.dp, tint = Color.White, enabled = nav.hasNext)
+            }
         }
 
         // Bottom: seek bar (VOD) or EPG info (live)
@@ -500,11 +509,15 @@ private fun SeekBar(ui: PlayerUiState, controller: PlayerController) {
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     val duration = ui.durationMs.coerceAtLeast(1)
-    val value = if (dragging) dragValue else position.positionMs.toFloat() / duration
+    // LEFT / RIGHT held on the remote: the position being chosen (committed when the key is released).
+    val keyTarget by controller.keyScrub.collectAsStateWithLifecycle()
+    val scrubbing = dragging || keyTarget != null
+    val scrubValue = if (dragging) dragValue else (keyTarget ?: 0L).toFloat() / duration
+    val value = if (scrubbing) scrubValue else position.positionMs.toFloat() / duration
     // Controls closed mid-drag (e.g. a dialog appeared): never leave the player stuck in scrubbing mode.
-    DisposableEffect(Unit) { onDispose { controller.endScrub(null) } }
+    DisposableEffect(Unit) { onDispose { controller.endScrub(null); controller.seekBarFocused = false } }
     // Downloads: frames of the file above the thumb; streaming: only the time (see SeekExtras.kt).
-    val preview = rememberScrubPreview(ui.localPath, ui.durationMs) { if (dragging) dragValue else null }
+    val preview = rememberScrubPreview(ui.localPath, ui.durationMs) { if (scrubbing) scrubValue else null }
     var barWidth by remember { mutableIntStateOf(0) }
     val thumbInset = with(LocalDensity.current) { 10.dp.roundToPx() }
     Box(Modifier.fillMaxWidth().onSizeChanged { barWidth = it.width }) {
@@ -527,18 +540,20 @@ private fun SeekBar(ui: PlayerUiState, controller: PlayerController) {
                 activeTrackColor = Palette.Accent,
                 inactiveTrackColor = Color.White.copy(alpha = 0.25f),
             ),
-            modifier = Modifier.fillMaxWidth().focusHighlight(RoundedCornerShape(50), 1.0f),
+            modifier = Modifier.fillMaxWidth()
+                .onFocusChanged { controller.seekBarFocused = it.isFocused || it.hasFocus }
+                .focusHighlight(RoundedCornerShape(50), 1.0f),
         )
-        if (dragging) {
+        if (scrubbing) {
             ScrubBubble(
                 image = if (ui.localPath != null) preview.image else null,
-                timeMs = (dragValue * duration).toLong(),
+                timeMs = (scrubValue * duration).toLong(),
                 // Takes no room in the layout (the bar must not move while dragging): placed above it, centred over
                 // the thumb (the track is inset by half a thumb) and kept within the bar's width.
                 modifier = Modifier.layout { measurable, _ ->
                     val bubble = measurable.measure(Constraints())
                     layout(0, 0) {
-                        val x = thumbInset + dragValue.coerceIn(0f, 1f) * (barWidth - 2 * thumbInset) - bubble.width / 2
+                        val x = thumbInset + scrubValue.coerceIn(0f, 1f) * (barWidth - 2 * thumbInset) - bubble.width / 2
                         bubble.place(x.toInt().coerceIn(0, (barWidth - bubble.width).coerceAtLeast(0)), -bubble.height)
                     }
                 },
@@ -546,10 +561,10 @@ private fun SeekBar(ui: PlayerUiState, controller: PlayerController) {
         }
     }
     Row {
-        Text(Format.duration(if (dragging) (dragValue * duration).toLong() else position.positionMs), style = MaterialTheme.typography.labelLarge, color = Color.White)
+        Text(Format.duration(if (scrubbing) (scrubValue * duration).toLong() else position.positionMs), style = MaterialTheme.typography.labelLarge, color = Color.White)
         Spacer(Modifier.weight(1f))
         Text(
-            if (ui.durationMs > 0) "-" + Format.duration(ui.durationMs - position.positionMs) else "",
+            if (ui.durationMs > 0) "-" + Format.duration(ui.durationMs - if (scrubbing) (scrubValue * duration).toLong() else position.positionMs) else "",
             style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.7f),
         )
     }

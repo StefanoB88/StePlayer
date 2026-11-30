@@ -81,6 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -130,6 +131,8 @@ data class PlayerUiState(
     val speed: Float = 1f,
     val nextEpisode: Episode? = null,
     val nextCountdown: Int? = null,
+    /** Playing an episode: whether there is one before / after it (player buttons). null = not an episode. */
+    val episodeNav: EpisodeNav? = null,
     val castDevice: String? = null,
     /** Hidden at start: while a channel opens the user sees only the loading indicator. */
     val controlsVisible: Boolean = false,
@@ -156,6 +159,9 @@ data class PlayerUiState(
     val canSeek get() = !isLive && durationMs > 0
     val blocking get() = error != null || retryIn != null || busy != null
 }
+
+@Immutable
+data class EpisodeNav(val hasPrevious: Boolean, val hasNext: Boolean)
 
 /**
  * Owns the ExoPlayer (and the CastPlayer while casting).
@@ -345,7 +351,7 @@ class PlayerController(
         _position.value = PlaybackPosition()
         _ui.update {
             it.copy(
-                error = null, retryIn = null, busy = null, nextEpisode = null, nextCountdown = null,
+                error = null, retryIn = null, busy = null, nextEpisode = null, nextCountdown = null, episodeNav = null,
                 isLive = req.kind == PlayKind.LIVE, buffering = true, durationMs = 0,
             )
         }
@@ -422,10 +428,13 @@ class PlayerController(
         val ep = core.catalog.episode(req.sourceId, req.itemId)
             ?: Episode(req.sourceId, seriesId, req.itemId, 0, 0, req.subtitle ?: req.title ?: "", null, null, null, req.extension)
         series = ser; episode = ep; movie = null; channel = null
-        _ui.update { it.copy(title = ser?.name ?: req.title ?: ep.title, subtitle = episodeLabel(ep), artwork = ep.image ?: ser?.cover, isLive = false) }
+        // Same series as before (previous / next episode): its episode list is already known.
+        if (allEpisodes.firstOrNull()?.seriesId != ep.seriesId) allEpisodes = emptyList()
+        _ui.update { it.copy(title = ser?.name ?: req.title ?: ep.title, subtitle = episodeLabel(ep), artwork = ep.image ?: ser?.cover, isLive = false, episodeNav = episodeNav()) }
         startStream(withContext(Dispatchers.Default) { core.streams.episode(ep) }, startPosition(req, ContentType.EPISODE, ep.id))
         if (ser != null) scope.launch {
             allEpisodes = runCatching { core.catalog.seriesDetail(ser).episodes }.getOrDefault(emptyList())
+            if (episode?.id == ep.id) _ui.update { it.copy(episodeNav = episodeNav()) }
         }
     }
 
@@ -816,10 +825,26 @@ class PlayerController(
         }
     }
 
-    private fun nextEpisode(): Episode? {
+    private fun nextEpisode(): Episode? = neighbourEpisode(+1)
+
+    private fun previousEpisode(): Episode? = neighbourEpisode(-1)
+
+    /** The episode [delta] places away in the series' order (seasons, then numbers), as the next-episode prompt. */
+    private fun neighbourEpisode(delta: Int): Episode? {
         val ep = episode ?: return null
         val idx = allEpisodes.indexOfFirst { it.id == ep.id }
-        return if (idx >= 0) allEpisodes.getOrNull(idx + 1) else null
+        return if (idx >= 0) allEpisodes.getOrNull(idx + delta) else null
+    }
+
+    private fun episodeNav(): EpisodeNav? =
+        if (episode == null) null else EpisodeNav(hasPrevious = previousEpisode() != null, hasNext = nextEpisode() != null)
+
+    /** Player button "Episodio precedente": like the next episode, from the beginning (current progress saved). */
+    fun playPreviousEpisode() {
+        countdownJob?.cancel()
+        val prev = previousEpisode() ?: return
+        val req = request ?: return
+        open(req.copy(itemId = prev.id, startMs = 0, title = null, subtitle = null, extension = null))
     }
 
     fun playNextEpisode() {
@@ -897,8 +922,30 @@ class PlayerController(
         }
     }
 
+    // ------------------------------------------------------------------ remote: LEFT / RIGHT held (TV)
+
+    private val _keyScrub = MutableStateFlow<Long?>(null)
+
+    /** Position chosen by holding LEFT / RIGHT on the remote (null when not holding): the seek bar shows it. */
+    val keyScrub: StateFlow<Long?> = _keyScrub.asStateFlow()
+
+    /** The seek bar has the D-pad focus: LEFT / RIGHT seek instead of moving the focus. */
+    var seekBarFocused = false
+
+    /** LEFT / RIGHT held: move the seek bar to [ms] (the video follows as while dragging); no seek is committed yet. */
+    fun keyScrub(ms: Long) {
+        if (!_ui.value.canSeek) return
+        val target = ms.coerceIn(0, _ui.value.durationMs)
+        // Buffering updates are ignored while scrubbing: a spinner left by the first ∓10 s seek would stay up.
+        if (_keyScrub.value == null) _ui.update { it.copy(buffering = false) }
+        _keyScrub.value = target
+        showControls()
+        scrub(target)
+    }
+
     /** Finger lifted: exact seek to [ms] (null = stay where the preview is) and normal playback again. */
     fun endScrub(ms: Long?) {
+        _keyScrub.value = null
         val wasScrubbing = exo.isScrubbingModeEnabled
         stopScrubbing()
         if (ms != null) seekTo(ms)
