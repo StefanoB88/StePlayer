@@ -10,7 +10,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dest = Join-Path $here '..\resources\windows-x64\vlc'
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("vlc-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null
-$base = "https://get.videolan.org/vlc/$Version/win64/vlc-$Version-win64.zip"
+$base = "https://download.videolan.org/pub/videolan/vlc/$Version/win64/vlc-$Version-win64.zip"
 $zip = Join-Path $work 'vlc.zip'
 Invoke-WebRequest -Uri $base -OutFile $zip -UseBasicParsing
 $shaFile = Join-Path $work 'vlc.zip.sha256'
