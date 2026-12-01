@@ -41,6 +41,7 @@ private data class Component(val name: String, val license: String, val note: St
 private val COMPONENTS = listOf(
     Component("Compose Multiplatform e librerie AndroidX", "Apache License 2.0"),
     Component("JNA (Java Native Access)", "Apache License 2.0"),
+    Component("FreeType (in libVLC, testo dei sottotitoli)", "FreeType License. Portions of this software are copyright © The FreeType Project (www.freetype.org). All rights reserved."),
     Component("ZXing", "Apache License 2.0"),
     Component("Kotlin, kotlinx.coroutines, kotlinx.serialization", "Apache License 2.0"),
     Component("Ktor", "Apache License 2.0"),

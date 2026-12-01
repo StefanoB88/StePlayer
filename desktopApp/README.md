@@ -66,7 +66,8 @@ Immagini e testi in `../store/microsoft/`.
 
 ## Licenze
 Il pacchetto usa una **libVLC 3 compilata da sorgente senza codice GPL** (`packaging/build-libvlc-lgpl.sh`, job
-`libvlc` del workflow): librerie esterne (FFmpeg, GnuTLS, libass…) configurate con `--disable-gpl --disable-gnuv3`,
+`libvlc` del workflow): librerie esterne (FFmpeg, GnuTLS, libass…) configurate con `--disable-gpl --disable-gnuv3 --enable-ad-clauses`
+(FreeType con la sua licenza invece della GPL; la citazione richiesta è in Impostazioni → Licenze),
 solo libVLC senza interfacce, nell'immagine Docker con cui VideoLAN compila VLC 3.0 per Windows. Licenza GNU LGPL
 2.1: librerie dinamiche non modificate, sostituibili; versione, opzioni di compilazione e sorgente in
 Impostazioni → Licenze (`BUILD-INFO.txt`). La prima compilazione per versione richiede alcune ore, poi resta in
