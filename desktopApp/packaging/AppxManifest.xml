@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Microsoft Store package (MSIX) of the desktop app. Identity from Partner Center (Gestione prodotto → Identità del prodotto).
+     $VERSION$ is replaced by packaging/build-msix.ps1 (four parts, the last one 0 for the Store). -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+  <Identity Name="SteDev88.StePlayer" Publisher="CN=A43B7BA2-AFA9-4F78-98F5-6477ADAB50C4" Version="$VERSION$" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>StePlayer</DisplayName>
+    <PublisherDisplayName>SteDev88</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="it-IT" />
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="StePlayer" Executable="StePlayer.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="StePlayer" Description="Lettore multimediale per le tue liste" BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

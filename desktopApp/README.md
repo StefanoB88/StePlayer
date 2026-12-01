@@ -1,0 +1,70 @@
+# StePlayer per Windows
+
+App desktop nativa per Windows 10/11 (x64) in **Kotlin + Compose Multiplatform**, con il modulo `shared` delle app
+Android e iOS (stessa logica: server, M3U, EPG, database, ricerca) e le schermate dell'app Android adattate a mouse e
+tastiera. Player **libVLC** con decodifica hardware.
+
+## Struttura
+| Cartella | Contenuto |
+| --- | --- |
+| `src/main/kotlin/com/steplayer/desktop/` | `Main.kt` (finestra, schermo intero, zoom, tasto Indietro), `DesktopPlatform.kt` (database, credenziali, rete) |
+| `src/main/kotlin/com/steplayer/app/ui/` | Schermate portate da `androidApp` (stessi package): home, live, guida TV, film, serie, ricerca, impostazioni, download |
+| `src/main/kotlin/com/steplayer/app/platform/` | Sostituti delle API Android usate dalle schermate (testi, toast, Indietro, dimensioni finestra) |
+| `src/main/kotlin/com/steplayer/app/player/` | Player: `PlayerController` (dal controller Android), `PlayerUi`, `VideoSurface`, tasti, volume |
+| `src/main/kotlin/com/steplayer/app/player/vlc/` | Collegamento JNA a libVLC 3 scritto qui (nessun wrapper GPL) |
+| `src/main/strings-desktop.xml` | Testi diversi da Android (Windows al posto di Android/telecomando) |
+| `src/dev/` | Strumenti di sviluppo, fuori dal pacchetto: prova di libVLC e schermate senza finestra |
+| `packaging/` | Manifest e script dell'MSIX per lo Store, download di libVLC |
+
+I testi vengono da `androidApp/src/main/res/values/strings.xml` (task `generateStrings`): una modifica lì vale per
+Android e Windows.
+
+## Player
+- **libVLC 3** (LGPL 2.1) caricato dinamicamente da `resources/windows-x64/vlc` (scaricato da `packaging/fetch-vlc.ps1`).
+  Riproduce HLS, MPEG-TS, MP4, MKV, AVI con audio AC-3/E-AC-3/DTS, sottotitoli e cambio traccia.
+- **Hardware**: decodifica sulla GPU con Direct3D 11 (DXVA); il fotogramma viene scritto direttamente nella memoria di
+  Skia e disegnato dalla GPU (Direct3D 12) a ogni refresh dello schermo, con filtro bicubico. Impostazioni → Decoder
+  → Software per i rari casi di driver problematici.
+- **Schermo intero vero** (senza bordi, sopra la barra delle applicazioni): F11, Alt+Invio, doppio clic sul video o il
+  pulsante nei controlli. Il player si riapre in schermo intero se l'ultima volta lo era.
+- **Tasti nel player**: Spazio/K play-pausa · ←/→ ∓10 s (Maiusc ∓60 s) · ↑/↓ volume · M muto · F schermo intero ·
+  PagSu/PagGiù o +/− canale · numeri: numero del canale · Backspace ultimo canale · C elenco canali · A audio ·
+  S sottotitoli · I info · Ctrl+I statistiche · Esc esce dallo schermo intero, poi dal player.
+- **Mouse**: clic mostra/nasconde i controlli, rotellina = volume, il puntatore sparisce con i controlli.
+- Ovunque: **Ctrl +/− /0** zoom dell'interfaccia (per guardare da lontano), Esc o il tasto laterale del mouse = Indietro.
+
+## Dati
+- Database, cache delle immagini e credenziali in `%LOCALAPPDATA%\StePlayer`; download in `Video\StePlayer`.
+- Password e URL con token cifrati con **DPAPI** (legati all'utente di Windows), mai nel database.
+
+## Build
+Requisiti: JDK 21 (va bene la JBR di Android Studio).
+```sh
+./gradlew :desktopApp:run                       # avvia l'app (serve libVLC: VLC installato o STEPLAYER_VLC=<cartella con libvlc>)
+./gradlew :desktopApp:createReleaseDistributable # app pronta (su Windows: StePlayer.exe + runtime)
+./gradlew :desktopApp:packageReleaseMsi          # installer MSI (solo su Windows)
+pwsh desktopApp/packaging/fetch-vlc.ps1          # libVLC per il pacchetto Windows (solo su Windows)
+```
+Il workflow GitHub `.github/workflows/windows.yml` fa tutto su un PC Windows: scarica libVLC, compila, **prova l'app**
+(libVLC riproduce un video, l'interfaccia viene disegnata con il server di prova) e crea MSI e MSIX.
+
+### Prove senza finestra (sviluppo)
+```sh
+(cd tizenApp && NO_EXPIRY=1 node dev/server.mjs 8080)           # server di prova con catalogo inventato
+./gradlew :desktopApp:vlcSmoke -Purl=<stream> -Pout=frame.png  # libVLC: eventi, tracce, statistiche, un fotogramma
+./gradlew :desktopApp:uiShots -Pout=shots                      # schermate principali e player in PNG
+./gradlew :desktopApp:uiShots -Pstore=1 -Pout=$PWD/store/microsoft/screenshots   # schermate 4K per lo Store
+node desktopApp/scripts/store-images.mjs                      # poster, box art, hero art dello Store
+```
+
+## Microsoft Store
+Il pacchetto MSIX (`packaging/AppxManifest.xml`, identità `SteDev88.StePlayer`) non va firmato: lo firma Microsoft.
+Versione in `build.gradle.kts` (`appVersion`); deve crescere a ogni invio (1.1.0 sostituisce l'1.0.0 Electron).
+Immagini e testi in `../store/microsoft/`.
+
+## Licenze
+libVLC è LGPL 2.1: usato come librerie dinamiche non modificate, con licenza e indicazioni sul sorgente in
+Impostazioni → Licenze. `fetch-vlc.ps1` esclude i moduli VLC che l'app non usa, tra cui quelli solo GPL noti.
+**Da verificare prima della pubblicazione**: le build ufficiali di VLC per Windows includono FFmpeg compilato con
+opzioni GPL nel modulo `libavcodec_plugin`; per una distribuzione strettamente LGPL serve una build di libVLC con
+`--disable-gpl` (come VLCKit su iOS).

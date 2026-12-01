@@ -1,47 +1,81 @@
-# StePlayer per Windows: installer .exe e pacchetto MSIX per il Microsoft Store.
-# Parte da solo a ogni push che tocca l'app Windows o l'app web, oppure a mano (Actions → Windows → Run workflow).
-# Il pacchetto MSIX si può creare solo su Windows.
-#
-# Facoltativo, firma dell'installer .exe (fuori dallo Store): secret WIN_CSC_LINK (certificato .pfx in base64)
-# e WIN_CSC_KEY_PASSWORD. Senza, l'.exe resta non firmato. Il pacchetto per lo Store non va firmato: lo firma Microsoft.
+# StePlayer per Windows (desktopApp: Compose Desktop + libVLC): installer MSI e pacchetto MSIX per il Microsoft Store.
+# Parte da solo a ogni push che tocca l'app Windows o la logica condivisa, oppure a mano (Actions → Windows → Run workflow).
+# Prima di impacchettare prova l'app su Windows: libVLC riproduce un video e l'interfaccia viene disegnata con il server
+# di prova (catalogo inventato); le schermate sono tra gli artifact.
+# Il pacchetto MSIX non va firmato: lo firma Microsoft quando viene pubblicato sullo Store.
 name: Windows
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'windowsApp/**'
-      - 'tizenApp/**'
+      - 'desktopApp/**'
+      - 'shared/**'
+      - 'androidApp/src/main/res/values/strings.xml'
+      - 'gradle/**'
       - '.github/workflows/windows.yml'
 
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: App web (bundle desktop)
-        working-directory: tizenApp
-        run: |
-          npm ci
-          npm run build:desktop
+      - uses: gradle/actions/setup-gradle@v4
 
-      - name: Installer .exe e pacchetto Store (.appx)
-        working-directory: windowsApp
-        env:
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      - name: libVLC (VideoLAN, checksum verificato)
+        shell: pwsh
+        run: ./desktopApp/packaging/fetch-vlc.ps1
+
+      - name: Versione
+        id: version
+        shell: pwsh
         run: |
-          npm ci
-          npx electron-builder --win nsis appx --x64 --publish never
+          $v = (Select-String -Path desktopApp/build.gradle.kts -Pattern 'val appVersion = "([0-9.]+)"').Matches[0].Groups[1].Value
+          "value=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Compila app e installer MSI
+        shell: pwsh
+        run: ./gradlew :desktopApp:createReleaseDistributable :desktopApp:packageReleaseMsi --stacktrace
+
+      - name: Prova su Windows (libVLC + interfaccia)
+        shell: pwsh
+        env:
+          STEPLAYER_VLC: ${{ github.workspace }}\desktopApp\resources\windows-x64\vlc
+        run: |
+          $env:NO_EXPIRY = '1'
+          $server = Start-Process -FilePath node -ArgumentList 'dev/server.mjs', '8080' -WorkingDirectory tizenApp -PassThru -NoNewWindow
+          Start-Sleep -Seconds 3
+          ./gradlew :desktopApp:vlcSmoke "-Purl=http://127.0.0.1:8080/movie/demo/demo/500.mp4" "-Pout=$PWD\shots\vlc-frame.png"
+          ./gradlew :desktopApp:uiShots "-Pout=$PWD\shots"
+          Stop-Process -Id $server.Id -Force
+          if (-not (Test-Path shots\player-movie.png)) { throw 'Schermata del player mancante' }
+
+      - name: Pacchetto Microsoft Store (MSIX)
+        shell: pwsh
+        run: |
+          ./desktopApp/packaging/build-msix.ps1 -AppImage desktopApp/build/compose/binaries/main-release/app/StePlayer `
+            -Version ${{ steps.version.outputs.value }} -Out "StePlayer-${{ steps.version.outputs.value }}-store.msix"
 
       - uses: actions/upload-artifact@v4
         with:
           name: StePlayer-Windows
           path: |
-            windowsApp/dist/*.exe
-            windowsApp/dist/*.appx
+            StePlayer-*-store.msix
+            desktopApp/build/compose/binaries/main-release/msi/*.msi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Prova-schermate
+          path: shots/

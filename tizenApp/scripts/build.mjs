@@ -5,9 +5,7 @@
 //                                    index.html, icons, splash)
 //   LG Full HD (--webos --r720): build-webos-720/, same app for TVs whose graphics plane is 1280×720: appinfo
 //                                    "resolution": "1280x720" and <html class="r720"> (layout scaled to 2/3)
-//   Windows (--desktop): build-desktop/ for the Electron app in ../windowsApp: entry src/desktop.ts (adds hls.js and
-//                                    mpegts.js), current Chromium, static/styles.css + desktop/index.html
-// Usage: node scripts/build.mjs [--webos [--r720] | --desktop] [--watch] [--dev]
+// Usage: node scripts/build.mjs [--webos [--r720]] [--watch] [--dev]
 import { build, context } from 'esbuild';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -16,8 +14,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const webos = process.argv.includes('--webos');
 const r720 = webos && process.argv.includes('--r720');
-const desktop = !webos && process.argv.includes('--desktop');
-const out = join(root, desktop ? 'build-desktop' : webos ? (r720 ? 'build-webos-720' : 'build-webos') : 'build');
+const out = join(root, webos ? (r720 ? 'build-webos-720' : 'build-webos') : 'build');
 const watch = process.argv.includes('--watch');
 const dev = process.argv.includes('--dev') || watch;
 
@@ -46,12 +43,6 @@ function generateIcons() {
 
 function copyStatic() {
   mkdirSync(out, { recursive: true });
-  if (desktop) {
-    cpSync(join(root, 'static/styles.css'), join(out, 'styles.css'));
-    cpSync(join(root, 'static/icon.png'), join(out, 'icon.png'));
-    cpSync(join(root, 'desktop'), out, { recursive: true });
-    return;
-  }
   if (!webos) { cpSync(join(root, 'static'), out, { recursive: true }); return; }
   // webOS: same styles; its own manifest, page (no Samsung webapis.js) and images.
   cpSync(join(root, 'static/styles.css'), join(out, 'styles.css'));
@@ -71,11 +62,11 @@ rmSync(out, { recursive: true, force: true });
 copyStatic();
 
 const options = {
-  entryPoints: [join(root, desktop ? 'src/desktop.ts' : 'src/main.ts')],
+  entryPoints: [join(root, 'src/main.ts')],
   bundle: true,
   outfile: join(out, 'app.js'),
   format: 'iife',
-  target: [desktop ? 'chrome120' : webos ? 'chrome53' : 'chrome56'],
+  target: [webos ? 'chrome53' : 'chrome56'],
   minify: !dev,
   sourcemap: dev ? 'inline' : false,
   legalComments: 'none',

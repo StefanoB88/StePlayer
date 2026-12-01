@@ -1,0 +1,43 @@
+# Downloads libVLC for Windows (official VideoLAN build, checksum verified) into desktopApp/resources/windows-x64/vlc:
+# libvlc.dll, libvlccore.dll and the plugins StePlayer needs. Interface, scripting and other modules the app never
+# loads are left out (smaller package; several of them are GPL-only), then the plugin cache is generated.
+#   pwsh desktopApp/packaging/fetch-vlc.ps1 [-Version 3.0.24]
+param([string]$Version = '3.0.24')
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dest = Join-Path $here '..\resources\windows-x64\vlc'
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ("vlc-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $work | Out-Null
+$base = "https://get.videolan.org/vlc/$Version/win64/vlc-$Version-win64.zip"
+$zip = Join-Path $work 'vlc.zip'
+Invoke-WebRequest -Uri $base -OutFile $zip -UseBasicParsing
+$expected = ((Invoke-WebRequest -Uri "$base.sha256" -UseBasicParsing).Content -split '\s+')[0].Trim().ToLower()
+$actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+if ($expected -ne $actual) { throw "Checksum VLC non valido: atteso $expected, ottenuto $actual" }
+Expand-Archive -Path $zip -DestinationPath $work
+$src = Join-Path $work "vlc-$Version"
+
+if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+New-Item -ItemType Directory -Path $dest | Out-Null
+Copy-Item (Join-Path $src 'libvlc.dll'), (Join-Path $src 'libvlccore.dll') $dest
+Copy-Item (Join-Path $src 'plugins') $dest -Recurse
+foreach ($doc in 'COPYING.txt', 'AUTHORS.txt', 'README.txt') { if (Test-Path (Join-Path $src $doc)) { Copy-Item (Join-Path $src $doc) $dest } }
+
+# Modules the app never uses (VLC's own windows and skins, Lua scripts, visualisations, streaming out, remote control,
+# DVD/VNC access, encoders) and decoders that are GPL-only (FFmpeg's decoders cover AAC, AC-3, DTS and MPEG-2).
+$plugins = Join-Path $dest 'plugins'
+foreach ($dir in 'gui', 'lua', 'visualization', 'stream_out', 'control', 'services_discovery', 'video_splitter', 'mux') {
+  $p = Join-Path $plugins $dir; if (Test-Path $p) { Remove-Item -Recurse -Force $p }
+}
+foreach ($f in 'access\libdvdnav_plugin.dll', 'access\libdvdread_plugin.dll', 'access\libvnc_plugin.dll',
+               'audio_filter\libdolby_surround_decoder_plugin.dll', 'codec\liba52_plugin.dll', 'codec\libdca_plugin.dll',
+               'codec\libfaad_plugin.dll', 'codec\liblibmpeg2_plugin.dll', 'codec\libx264_plugin.dll', 'codec\libx265_plugin.dll',
+               'codec\libx26410b_plugin.dll', 'video_filter\libpostproc_plugin.dll') {
+  $p = Join-Path $plugins $f; if (Test-Path $p) { Remove-Item -Force $p }
+}
+# Plugin cache: libVLC starts without scanning every DLL.
+$gen = Join-Path $src 'vlc-cache-gen.exe'
+if (Test-Path $gen) { & $gen $plugins }
+Remove-Item -Recurse -Force $work
+$size = (Get-ChildItem $dest -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB
+Write-Host ("libVLC $Version in $dest ({0:N0} MB)" -f $size)

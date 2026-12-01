@@ -304,8 +304,5 @@ html.r720 { width: 1280px; height: 720px; overflow: hidden; }
 html.r720 body { width: 1920px; height: 1080px; transform: scale(0.6666667); transform-origin: 0 0; }
 
 /* LG: the Magic Remote pointer must stay visible (Samsung TVs have no pointer, hence cursor:none above). */
-html.webos, html.webos body, html.desktop, html.desktop body { cursor: default; }
-html.webos [data-focus], html.webos [data-vindex], html.desktop [data-focus], html.desktop [data-vindex] { cursor: pointer; }
-/* Windows app: the 1920×1080 layout is zoomed to the window (windowsApp/main.cjs); the rest of the window stays black. */
-html.desktop { width: 100vw; height: 100vh; background: #000; }
-html.desktop body { position: relative; left: max(0px, calc(50vw - 960px)); top: max(0px, calc(50vh - 540px)); }
+html.webos, html.webos body { cursor: default; }
+html.webos [data-focus], html.webos [data-vindex] { cursor: pointer; }

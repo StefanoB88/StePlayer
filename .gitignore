@@ -25,3 +25,6 @@ iosApp/Frameworks/
 
 # macOS
 .DS_Store
+
+# Windows app
+desktopApp/resources/windows-x64/vlc/

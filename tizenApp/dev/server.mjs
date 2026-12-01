@@ -192,6 +192,8 @@ function sendMedia(req, res) {
     const m = /bytes=(\d+)-(\d*)/.exec(range);
     const a = Number(m[1]);
     const b = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    // A range past the end (players probing the file's tail) is answered like a real server, not with a crash.
+    if (a > b) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); res.end(); return; }
     res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': `bytes ${a}-${b}/${size}`, 'Content-Length': b - a + 1, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' });
     createReadStream(MEDIA, { start: a, end: b }).pipe(res);
   } else {

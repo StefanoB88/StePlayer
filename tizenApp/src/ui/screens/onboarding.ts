@@ -8,7 +8,7 @@ import { brandMark, primaryButton, secondaryButton, progressBar, setProgress } f
 import { textField } from '../input.ts';
 import { prefs } from '../prefs.ts';
 import { phonePanel, type PhonePanel } from './phonePair.ts';
-import { exitApp, isDesktop, isWebOS } from '../platform.ts';
+import { exitApp, isWebOS } from '../platform.ts';
 
 export const DISCLAIMER = t('StePlayer è solo un lettore: non fornisce né vende contenuti. Usa solo liste che hai il diritto di guardare.');
 /** First-launch legal gate (same 3 points as Android and iOS). */
@@ -132,7 +132,7 @@ export function addSourceScreen(opts: { editId?: number; onSaved: (id: number, i
     if (panel) { panel.destroy(); panel = null; }
     tabX.classList.toggle('selected', type === 'xtream');
     tabM.classList.toggle('selected', type === 'm3u');
-    if (!editing) form.append(tabs, ...(isDesktop ? [] : [smartThingsHint])); // a PC has its own keyboard
+    if (!editing) form.append(tabs, smartThingsHint);
     form.appendChild(name.el);
     if (type === 'xtream') form.append(hint, server.el, username.el, password.el);
     else form.append(m3uUrl.el, epgUrl.el);

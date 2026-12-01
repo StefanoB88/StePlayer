@@ -1,6 +1,6 @@
 # StePlayer
 
-Lettore multimediale nativo (liste M3U/HLS) per **Android (telefono, tablet, Android TV / Fire TV)** e **iOS / iPadOS / tvOS**.
+Lettore multimediale nativo (liste M3U/HLS) per **Android (telefono, tablet, Android TV / Fire TV)**, **iOS / iPadOS / tvOS** e **Windows**.
 Supporta l'**accesso al server** (login con indirizzo, username e password) e le **liste M3U/M3U8**, con EPG, catch-up, preferiti, "continua a guardare",
 download di film ed episodi, Chromecast (Android) e AirPlay (Apple).
 
@@ -18,12 +18,14 @@ StePlayer/
 │   ├── data/      repository: liste, catalogo, EPG, libreria, download, risoluzione stream
 │   └── sqldelight database locale (SQLite) con indici per liste e ricerca veloci
 ├── androidApp/    Jetpack Compose + Media3/ExoPlayer + WorkManager + Cast
-└── iosApp/        SwiftUI (iOS + tvOS) + AVPlayer + VLCKit (LGPL 2.1) + URLSession in background
+├── iosApp/        SwiftUI (iOS + tvOS) + AVPlayer + VLCKit (LGPL 2.1) + URLSession in background
+└── desktopApp/    Windows: Compose Multiplatform (schermate di androidApp) + libVLC con decodifica hardware
 ```
 
 | Livello | Android | iOS / tvOS |
 |---|---|---|
 | UI | Jetpack Compose (Material 3, TV con D-pad) | SwiftUI (`@Observable`) |
+<!-- Windows (desktopApp): Compose Multiplatform, player libVLC (Direct3D 11), credenziali DPAPI. Dettagli in desktopApp/README.md -->
 | Player | Media3 ExoPlayer (HLS, TS, MKV, MP4) | AVPlayer (HLS/MP4) + fallback VLCKit per MKV/AVI/TS |
 | Casting | Google Cast (media3-cast) | AirPlay |
 | Download | WorkManager + notifica in primo piano, resume via HTTP Range | URLSession in background |
@@ -70,6 +72,9 @@ Requisiti: JDK 17+ (va bene la JBR di Android Studio), Android SDK, Xcode 16+, `
 
 # Android
 ./gradlew :androidApp:assembleDebug
+
+# Windows (dettagli in desktopApp/README.md; MSI e MSIX per lo Store dal workflow GitHub "Windows")
+./gradlew :desktopApp:run
 
 # iOS / tvOS (VLCKit: lo scarica scripts/fetch_vlckit.sh, eseguito anche dal pre-action degli schemi)
 cd iosApp && ./scripts/fetch_vlckit.sh && xcodegen && open StePlayer.xcodeproj

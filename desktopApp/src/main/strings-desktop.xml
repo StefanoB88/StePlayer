@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Windows wording for texts of androidApp/src/main/res/values/strings.xml that name Android, the remote or the phone's
+     hardware. Same names: these replace the Android texts in the desktop app (see generateStrings in build.gradle.kts). -->
+<resources>
+    <string name="privacy_note">Tutti i dati restano sul tuo PC. Le password sono cifrate con la protezione dati di Windows. Nessun account, nessun tracciamento.</string>
+    <string name="legal_privacy">StePlayer non raccoglie alcun dato. Liste, preferiti, cronologia e download restano solo su questo computer.</string>
+    <string name="pair_use_remote">Inserisci con la tastiera</string>
+    <string name="pair_offline">Nessuna rete locale disponibile. Collega il PC alla rete o inserisci i dati con la tastiera.</string>
+    <string name="lang_device">Lingua di Windows</string>
+</resources>

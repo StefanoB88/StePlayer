@@ -8,7 +8,6 @@
     "build": "node scripts/build.mjs",
     "build:webos": "node scripts/build.mjs --webos",
     "build:webos720": "node scripts/build.mjs --webos --r720",
-    "build:desktop": "node scripts/build.mjs --desktop",
     "package:webos": "node scripts/build.mjs --webos && node scripts/build.mjs --webos --r720 && ares-package build-webos -o dist/webos-uhd --no-minify && ares-package build-webos-720 -o dist/webos-fhd --no-minify",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit",
@@ -22,8 +21,6 @@
     "@webos-tools/cli": "^3.2.6",
     "esbuild": "^0.25.12",
     "fake-indexeddb": "^6.2.8",
-    "hls.js": "^1.7.4",
-    "mpegts.js": "^1.8.2",
     "puppeteer-core": "^24.43.1",
     "typescript": "5.9"
   },
