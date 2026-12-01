@@ -13,6 +13,7 @@ on:
       - 'shared/**'
       - 'androidApp/src/main/res/values/strings.xml'
       - 'gradle/**'
+      - 'tizenApp/dev/server.mjs'
       - '.github/workflows/windows.yml'
 
 jobs:

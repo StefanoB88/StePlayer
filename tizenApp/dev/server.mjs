@@ -12,7 +12,8 @@ const port = Number(process.argv[2] || 8080);
 // BIND=0.0.0.0 PUBLIC=http://<mac-ip>:8080 lets a TV on the LAN use it; SCALE=n multiplies the catalog;
 // REAL_ART=1 serves realistic JPEG artwork (dev/media/posters) instead of light SVGs.
 const BIND = process.env.BIND || '127.0.0.1';
-const HOST = process.env.PUBLIC || `http://127.0.0.1:${port}`;
+// Only an http(s) URL: Windows always defines PUBLIC (C:\Users\Public).
+const HOST = /^https?:\/\//.test(process.env.PUBLIC || '') ? process.env.PUBLIC : `http://127.0.0.1:${port}`;
 const SCALE = Number(process.env.SCALE || 1);
 const REAL_ART = process.env.REAL_ART === '1';
 // CATALOG_LANG=en: catalogue names in English. NO_EXPIRY=1: no expiry date (store screenshots without the expiry notice).
