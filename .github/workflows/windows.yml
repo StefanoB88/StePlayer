@@ -58,11 +58,19 @@ jobs:
         run: |
           . ./desktopApp/packaging/ci-report.ps1
           $env:NO_EXPIRY = '1'
-          $server = Start-Process -FilePath node -ArgumentList 'dev/server.mjs', '8080' -WorkingDirectory tizenApp -PassThru -NoNewWindow
-          Start-Sleep -Seconds 3
+          # Test video (Big Buck Bunny, CC-BY, 10 s) for the dev server: its own media folder is not in git.
+          New-Item -ItemType Directory -Force -Path tizenApp/dev/media | Out-Null
+          Invoke-WebRequest -Uri https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4 -OutFile tizenApp/dev/media/sample.mp4 -UseBasicParsing
+          $server = Start-Process -FilePath node -ArgumentList 'dev/server.mjs', '8080' -WorkingDirectory "$PWD\tizenApp" -PassThru -RedirectStandardOutput server.log -RedirectStandardError server-err.log
+          $ready = $false
+          for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
+            try { Invoke-WebRequest -Uri 'http://127.0.0.1:8080/player_api.php?username=demo&password=demo' -UseBasicParsing | Out-Null; $ready = $true } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $ready) { Get-Content server.log, server-err.log | Set-Content server-all.log; Report-Failure 'Server di prova' server-all.log }
           ./gradlew :desktopApp:vlcSmoke "-Purl=http://127.0.0.1:8080/movie/demo/demo/500.mp4" "-Pout=$PWD\shots\vlc-frame.png" --console=plain 2>&1 | Tee-Object -FilePath vlc-smoke.log
           if ($LASTEXITCODE -ne 0) { Report-Failure 'Prova libVLC' vlc-smoke.log }
           Select-String -Path vlc-smoke.log -Pattern 'libVLC:|time=|stats=|frame=' | ForEach-Object { Write-Host "::notice title=libVLC su Windows::$($_.Line)" }
+          if (-not (Select-String -Path vlc-smoke.log -Pattern 'playing=true' -Quiet)) { Report-Failure 'Prova libVLC: nessuna riproduzione' vlc-smoke.log }
           ./gradlew :desktopApp:uiShots "-Pout=$PWD\shots" --console=plain 2>&1 | Tee-Object -FilePath ui-shots.log
           if ($LASTEXITCODE -ne 0) { Report-Failure 'Prova interfaccia' ui-shots.log }
           Stop-Process -Id $server.Id -Force
