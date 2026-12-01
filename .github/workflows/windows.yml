@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -46,20 +46,27 @@ jobs:
 
       - name: Compila app e installer MSI
         shell: pwsh
-        run: ./gradlew :desktopApp:createReleaseDistributable :desktopApp:packageReleaseMsi --stacktrace
+        run: |
+          . ./desktopApp/packaging/ci-report.ps1
+          ./gradlew :desktopApp:createReleaseDistributable :desktopApp:packageReleaseMsi --console=plain 2>&1 | Tee-Object -FilePath gradle-build.log
+          if ($LASTEXITCODE -ne 0) { Report-Failure 'Compilazione' gradle-build.log }
 
       - name: Prova su Windows (libVLC + interfaccia)
         shell: pwsh
         env:
           STEPLAYER_VLC: ${{ github.workspace }}\desktopApp\resources\windows-x64\vlc
         run: |
+          . ./desktopApp/packaging/ci-report.ps1
           $env:NO_EXPIRY = '1'
           $server = Start-Process -FilePath node -ArgumentList 'dev/server.mjs', '8080' -WorkingDirectory tizenApp -PassThru -NoNewWindow
           Start-Sleep -Seconds 3
-          ./gradlew :desktopApp:vlcSmoke "-Purl=http://127.0.0.1:8080/movie/demo/demo/500.mp4" "-Pout=$PWD\shots\vlc-frame.png"
-          ./gradlew :desktopApp:uiShots "-Pout=$PWD\shots"
+          ./gradlew :desktopApp:vlcSmoke "-Purl=http://127.0.0.1:8080/movie/demo/demo/500.mp4" "-Pout=$PWD\shots\vlc-frame.png" --console=plain 2>&1 | Tee-Object -FilePath vlc-smoke.log
+          if ($LASTEXITCODE -ne 0) { Report-Failure 'Prova libVLC' vlc-smoke.log }
+          Select-String -Path vlc-smoke.log -Pattern 'libVLC:|time=|stats=|frame=' | ForEach-Object { Write-Host "::notice title=libVLC su Windows::$($_.Line)" }
+          ./gradlew :desktopApp:uiShots "-Pout=$PWD\shots" --console=plain 2>&1 | Tee-Object -FilePath ui-shots.log
+          if ($LASTEXITCODE -ne 0) { Report-Failure 'Prova interfaccia' ui-shots.log }
           Stop-Process -Id $server.Id -Force
-          if (-not (Test-Path shots\player-movie.png)) { throw 'Schermata del player mancante' }
+          if (-not (Test-Path shots\player-movie.png)) { Write-Host '::error title=Prova interfaccia::schermata del player mancante'; exit 1 }
 
       - name: Pacchetto Microsoft Store (MSIX)
         shell: pwsh

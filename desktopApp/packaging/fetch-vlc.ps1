@@ -4,6 +4,8 @@
 #   pwsh desktopApp/packaging/fetch-vlc.ps1 [-Version 3.0.24]
 param([string]$Version = '3.0.24')
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue' # the progress bar makes Invoke-WebRequest very slow
+try {
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dest = Join-Path $here '..\resources\windows-x64\vlc'
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("vlc-" + [guid]::NewGuid())
@@ -11,7 +13,9 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $base = "https://get.videolan.org/vlc/$Version/win64/vlc-$Version-win64.zip"
 $zip = Join-Path $work 'vlc.zip'
 Invoke-WebRequest -Uri $base -OutFile $zip -UseBasicParsing
-$expected = ((Invoke-WebRequest -Uri "$base.sha256" -UseBasicParsing).Content -split '\s+')[0].Trim().ToLower()
+$shaFile = Join-Path $work 'vlc.zip.sha256'
+Invoke-WebRequest -Uri "$base.sha256" -OutFile $shaFile -UseBasicParsing
+$expected = ((Get-Content $shaFile -Raw).Trim() -split '\s+')[0].ToLower()
 $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
 if ($expected -ne $actual) { throw "Checksum VLC non valido: atteso $expected, ottenuto $actual" }
 Expand-Archive -Path $zip -DestinationPath $work
@@ -37,7 +41,17 @@ foreach ($f in 'access\libdvdnav_plugin.dll', 'access\libdvdread_plugin.dll', 'a
 }
 # Plugin cache: libVLC starts without scanning every DLL.
 $gen = Join-Path $src 'vlc-cache-gen.exe'
-if (Test-Path $gen) { & $gen $plugins }
+if (Test-Path $gen) {
+  & $gen $plugins
+  if ($LASTEXITCODE -ne 0) { Write-Host "vlc-cache-gen: codice $LASTEXITCODE (libVLC analizzerà i plugin all'avvio)" }
+  $global:LASTEXITCODE = 0
+}
 Remove-Item -Recurse -Force $work
 $size = (Get-ChildItem $dest -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB
 Write-Host ("libVLC $Version in $dest ({0:N0} MB)" -f $size)
+} catch {
+  # Shown as an annotation of the GitHub run.
+  Write-Host "::error title=libVLC::$($_.Exception.Message) ($($_.InvocationInfo.PositionMessage -replace '\r?\n', ' '))"
+  exit 1
+}
+exit 0
