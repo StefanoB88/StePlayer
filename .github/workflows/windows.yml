@@ -1,0 +1,47 @@
+# StePlayer per Windows: installer .exe e pacchetto MSIX per il Microsoft Store.
+# Parte da solo a ogni push che tocca l'app Windows o l'app web, oppure a mano (Actions → Windows → Run workflow).
+# Il pacchetto MSIX si può creare solo su Windows.
+#
+# Facoltativo, firma dell'installer .exe (fuori dallo Store): secret WIN_CSC_LINK (certificato .pfx in base64)
+# e WIN_CSC_KEY_PASSWORD. Senza, l'.exe resta non firmato. Il pacchetto per lo Store non va firmato: lo firma Microsoft.
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windowsApp/**'
+      - 'tizenApp/**'
+      - '.github/workflows/windows.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: App web (bundle desktop)
+        working-directory: tizenApp
+        run: |
+          npm ci
+          npm run build:desktop
+
+      - name: Installer .exe e pacchetto Store (.appx)
+        working-directory: windowsApp
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          npm ci
+          npx electron-builder --win nsis appx --x64 --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StePlayer-Windows
+          path: |
+            windowsApp/dist/*.exe
+            windowsApp/dist/*.appx

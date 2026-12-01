@@ -3,8 +3,18 @@
 // TV exposes them; subtitles are drawn by the player screen, like with AVPlay.
 import type { BufferProfile, PlayableStream } from '../../core/api.ts';
 import { t } from '../../core/util/i18n.ts';
-import { statLine, type EngineCallbacks, type EngineTrack, type PlayerEngine } from './engine.ts';
-import { isWebOS } from '../platform.ts';
+import { statLine, type EngineCallbacks, type EngineFailure, type EngineTrack, type PlayerEngine } from './engine.ts';
+import { desktop, isDesktop, isWebOS } from '../platform.ts';
+
+/**
+ * Plays a stream through Media Source Extensions where <video> can't read the URL by itself (HLS and MPEG-TS on
+ * desktop Chromium). Registered only by the Windows bundle (src/desktop.ts), so the TV bundles stay unchanged.
+ * Returns a function that detaches the stream, or null to let <video> open the URL directly.
+ */
+export type StreamAttacher = (video: HTMLVideoElement, stream: PlayableStream, onFatal: (f: EngineFailure) => void) => (() => void) | null;
+
+let attacher: StreamAttacher | null = null;
+export function setStreamAttacher(a: StreamAttacher): void { attacher = a; }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type TrackList = { length: number; [i: number]: any; addEventListener?: (t: string, f: () => void) => void };
@@ -13,7 +23,7 @@ type TrackList = { length: number; [i: number]: any; addEventListener?: (t: stri
 const OPEN_TIMEOUT_MS = 20_000;
 
 export class Html5Engine implements PlayerEngine {
-  readonly name = isWebOS ? 'webOS' : 'HTML5';
+  readonly name = isWebOS ? 'webOS' : isDesktop ? 'Windows' : 'HTML5';
   readonly video: HTMLVideoElement;
   private cb: EngineCallbacks;
   private buffering = false;
@@ -22,6 +32,7 @@ export class Html5Engine implements PlayerEngine {
   private textIndex: number | null = null;
   private cueTrack: any = null;
   private onCue: (() => void) | null = null;
+  private detach: (() => void) | null = null;
 
   constructor(cb: EngineCallbacks, host: HTMLElement) {
     this.cb = cb;
@@ -65,7 +76,13 @@ export class Html5Engine implements PlayerEngine {
       this.stop();
       this.cb.onError({ message: 'Il server non risponde', network: true, timeout: true });
     }, OPEN_TIMEOUT_MS);
-    v.src = stream.url;
+    if (desktop) desktop.setStreamUserAgent(stream.headers['User-Agent'] || null);
+    this.detach = attacher ? attacher(v, stream, (f) => {
+      if (g !== this.gen) return;
+      this.stop();
+      this.cb.onError(f);
+    }) : null;
+    if (!this.detach) v.src = stream.url;
     const p = v.play();
     if (p && p.catch) p.catch(() => undefined);
   }
@@ -79,6 +96,11 @@ export class Html5Engine implements PlayerEngine {
     window.clearTimeout(this.openTimer);
     this.detachCues();
     const v = this.video;
+    if (this.detach) {
+      const d = this.detach;
+      this.detach = null;
+      try { d(); } catch { /* already gone */ }
+    }
     v.onwaiting = v.onplaying = v.onended = v.onerror = v.onloadedmetadata = null;
     v.pause();
     v.removeAttribute('src');
@@ -166,7 +188,7 @@ export class Html5Engine implements PlayerEngine {
 
   stats(): string[] {
     const v = this.video;
-    const lines = [statLine(t('Motore'), isWebOS ? t('webOS (lettore di sistema)') : t('HTML5 (sviluppo)'))];
+    const lines = [statLine(t('Motore'), isWebOS ? t('webOS (lettore di sistema)') : isDesktop ? 'Windows (Chromium)' : t('HTML5 (sviluppo)'))];
     if (v.videoWidth) lines.push(statLine(t('Risoluzione'), `${v.videoWidth}×${v.videoHeight}`));
     const b = v.buffered;
     if (b && b.length) lines.push(statLine(t('Buffer'), `${Math.max(0, b.end(b.length - 1) - v.currentTime).toFixed(1)} s`));

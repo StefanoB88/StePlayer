@@ -11,6 +11,8 @@ export type Lang = 'it' | 'en';
 
 let lang: Lang = 'it';
 const EN: { [italian: string]: string } = Object.create(null);
+/** Device-specific wording (Windows app: "computer" instead of "televisore"), in both languages. */
+const OVERRIDES: { [italian: string]: { it: string; en: string } } = Object.create(null);
 
 export function setLanguage(l: Lang): void { lang = l; }
 export function language(): Lang { return lang; }
@@ -20,9 +22,16 @@ export function registerEnglish(entries: { [italian: string]: string }): void {
   for (const key of Object.keys(entries)) EN[key] = entries[key];
 }
 
+/** Replaces the text shown for some keys on this device (the keys stay the same, so the tests still see them). */
+export function overrideTexts(entries: { [italian: string]: { it: string; en: string } }): void {
+  for (const key of Object.keys(entries)) OVERRIDES[key] = entries[key];
+}
+
 export function t(text: string, params?: { [name: string]: string | number }): string {
   let s = text;
-  if (lang === 'en') {
+  const o = OVERRIDES[text];
+  if (o !== undefined) s = o[lang];
+  else if (lang === 'en') {
     const en = EN[text];
     if (en !== undefined) s = en;
   }
