@@ -3,6 +3,8 @@
 # Prima di impacchettare prova l'app su Windows: libVLC riproduce un video e l'interfaccia viene disegnata con il server
 # di prova (catalogo inventato); le schermate sono tra gli artifact.
 # Il pacchetto MSIX non va firmato: lo firma Microsoft quando viene pubblicato sullo Store.
+# libVLC è compilato da sorgente senza codice GPL (job "libvlc"): la prima volta per versione richiede alcune ore,
+# poi viene preso dalla cache.
 name: Windows
 
 on:
@@ -16,8 +18,53 @@ on:
       - 'tizenApp/dev/server.mjs'
       - '.github/workflows/windows.yml'
 
+env:
+  VLC_VERSION: '3.0.24'
+  VLC_IMAGE: registry.videolan.org/vlc-debian-win64-3.0:20260820114402
+
 jobs:
+  libvlc:
+    name: libVLC LGPL (da sorgente)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: libvlc-lgpl
+          key: libvlc-lgpl-${{ env.VLC_VERSION }}-${{ hashFiles('desktopApp/packaging/build-libvlc-lgpl.sh') }}
+
+      - name: Spazio su disco per la compilazione
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+
+      - name: Compila libVLC senza GPL (immagine di VideoLAN)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set +e
+          docker run --rm -u root -e HOME=/root -v "$PWD:/work" -w /work "$VLC_IMAGE" \
+            bash desktopApp/packaging/build-libvlc-lgpl.sh "$VLC_VERSION" /work/libvlc-lgpl > libvlc-build.log 2>&1
+          tail -n 200 libvlc-build.log
+          set -e
+          test -f libvlc-lgpl/libvlc.dll || { echo "::error title=libVLC LGPL::$(tail -n 40 libvlc-build.log | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; }
+          sudo chown -R "$(id -u):$(id -g)" libvlc-lgpl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libvlc-lgpl
+          path: libvlc-lgpl
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: libvlc-build-log
+          path: libvlc-build.log
+
   build:
+    needs: libvlc
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -34,9 +81,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: libVLC (VideoLAN, checksum verificato)
+      - uses: actions/download-artifact@v4
+        with:
+          name: libvlc-lgpl
+          path: libvlc-lgpl
+
+      - name: libVLC LGPL nel pacchetto
         shell: pwsh
-        run: ./desktopApp/packaging/fetch-vlc.ps1
+        run: ./desktopApp/packaging/fetch-vlc.ps1 -From libvlc-lgpl
 
       - name: Versione
         id: version

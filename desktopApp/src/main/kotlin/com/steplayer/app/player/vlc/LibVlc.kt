@@ -220,6 +220,7 @@ internal fun LibVlc.readMediaTracks(media: Pointer): List<MediaTrack> {
 object LibVlcLoader {
     @Volatile private var loaded: LibVlc? = null
     @Volatile private var failure: String? = null
+    @Volatile private var loadedFrom: File? = null
 
     internal fun get(): LibVlc? {
         loaded?.let { return it }
@@ -237,8 +238,12 @@ object LibVlcLoader {
 
     fun failureMessage(): String? = failure
 
-    /** "VLC 3.0.24 Vetinari" for the licences screen, or null if libVLC is missing. */
-    fun versionInfo(): String? = get()?.libvlc_get_version()?.let { "libVLC $it" }
+    /** "libVLC 3.0.24 Vetinari" and how it was built (BUILD-INFO.txt of the LGPL build), for the licences screen. */
+    fun versionInfo(): String? {
+        val version = get()?.libvlc_get_version() ?: return null
+        val info = loadedFrom?.let { File(it, "BUILD-INFO.txt") }?.takeIf { it.isFile }?.readText()?.trim()
+        return listOfNotNull("libVLC $version", info).joinToString("\n")
+    }
 
     private fun candidates(): List<File> {
         val list = ArrayList<File>()
@@ -263,6 +268,7 @@ object LibVlcLoader {
     private fun load(): LibVlc {
         val dir = candidates().firstOrNull { libFile(it, "libvlc") != null }
             ?: error("libVLC non trovato")
+        loadedFrom = dir
         // Plugins: next to the DLLs on Windows; macOS/Linux builds need the path explicitly.
         val plugins = listOf(File(dir, "plugins"), File(dir.parentFile, "plugins")).firstOrNull { it.isDirectory }
         if (!AppDirs.isWindows && plugins != null) CLib.setenv("VLC_PLUGIN_PATH", plugins.absolutePath, 1)

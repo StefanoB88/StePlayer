@@ -1,6 +1,27 @@
 package com.steplayer.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -106,8 +127,12 @@ fun main() {
             }
         }
 
+        // Esc / mouse "back": first what is open on the screen (dialog, channel list), then full screen, then the
+        // previous screen. Full screen is never a trap: Esc always leaves it.
         fun goBack() {
-            if (!back.dispatch() && !nav.pop() && WindowControl.fullscreen) WindowControl.fullscreen = false
+            if (back.dispatch()) return
+            if (WindowControl.fullscreen) { WindowControl.fullscreen = false; return }
+            nav.pop()
         }
 
         Window(
@@ -145,10 +170,59 @@ fun main() {
                         CompositionLocalProvider(LocalConfiguration provides Configuration(maxWidth.value.toInt(), maxHeight.value.toInt())) {
                             AppNavHost(nav)
                             UserSyncDialogHost(app)
+                            FullscreenOverlay(showButton = nav.current.route !is Route.Player)
                             Box(Modifier.fillMaxSize()) { ToastHost() }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * In full screen: a hint on entering ("Esc or F11 to exit") and, while the mouse moves, an "exit full screen" button in
+ * the top-right corner (the player has its own in its controls), so nobody is stuck without knowing the keys.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun FullscreenOverlay(showButton: Boolean) {
+    val fullscreen = WindowControl.fullscreen
+    var hint by remember { mutableStateOf(false) }
+    var lastMove by remember { mutableStateOf(0L) }
+    var buttonVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreen) {
+        hint = fullscreen
+        if (fullscreen) { delay(3_500); hint = false }
+    }
+    LaunchedEffect(lastMove) {
+        if (lastMove == 0L) return@LaunchedEffect
+        buttonVisible = true
+        delay(2_500)
+        buttonVisible = false
+    }
+    Box(
+        Modifier.fillMaxSize().onPointerEvent(PointerEventType.Move, pass = PointerEventPass.Initial) {
+            if (fullscreen) lastMove = System.nanoTime()
+        },
+    ) {
+        AnimatedVisibility(fullscreen && hint, Modifier.align(Alignment.TopCenter).padding(top = 28.dp), enter = fadeIn(), exit = fadeOut()) {
+            Text(
+                "Premi Esc o F11 per uscire dallo schermo intero",
+                color = Color.White, style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xE6101426)).padding(horizontal = 22.dp, vertical = 12.dp),
+            )
+        }
+        AnimatedVisibility(fullscreen && showButton && buttonVisible, Modifier.align(Alignment.TopEnd).padding(16.dp), enter = fadeIn(), exit = fadeOut()) {
+            Row(
+                Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xE6101426))
+                    .clickable { WindowControl.fullscreen = false }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.FullscreenExit, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Esci da schermo intero", color = Color.White, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

@@ -26,7 +26,9 @@ Android e Windows.
   Skia e disegnato dalla GPU (Direct3D 12) a ogni refresh dello schermo, con filtro bicubico. Impostazioni → Decoder
   → Software per i rari casi di driver problematici.
 - **Schermo intero vero** (senza bordi, sopra la barra delle applicazioni): F11, Alt+Invio, doppio clic sul video o il
-  pulsante nei controlli. Il player si riapre in schermo intero se l'ultima volta lo era.
+  pulsante nei controlli. Il player si riapre in schermo intero se l'ultima volta lo era. Per uscire: Esc (sempre,
+  su qualunque schermata), F11, doppio clic, oppure il pulsante «Esci da schermo intero» che compare in alto a destra
+  muovendo il mouse; entrando viene mostrato per qualche secondo «Premi Esc o F11 per uscire».
 - **Tasti nel player**: Spazio/K play-pausa · ←/→ ∓10 s (Maiusc ∓60 s) · ↑/↓ volume · M muto · F schermo intero ·
   PagSu/PagGiù o +/− canale · numeri: numero del canale · Backspace ultimo canale · C elenco canali · A audio ·
   S sottotitoli · I info · Ctrl+I statistiche · Esc esce dallo schermo intero, poi dal player.
@@ -43,7 +45,7 @@ Requisiti: JDK 21 (va bene la JBR di Android Studio).
 ./gradlew :desktopApp:run                       # avvia l'app (serve libVLC: VLC installato o STEPLAYER_VLC=<cartella con libvlc>)
 ./gradlew :desktopApp:createReleaseDistributable # app pronta (su Windows: StePlayer.exe + runtime)
 ./gradlew :desktopApp:packageReleaseMsi          # installer MSI (solo su Windows)
-pwsh desktopApp/packaging/fetch-vlc.ps1          # libVLC per il pacchetto Windows (solo su Windows)
+pwsh desktopApp/packaging/fetch-vlc.ps1 -From <dir>  # libVLC LGPL (dal job libvlc) nel pacchetto (solo su Windows)
 ```
 Il workflow GitHub `.github/workflows/windows.yml` fa tutto su un PC Windows: scarica libVLC, compila, **prova l'app**
 (libVLC riproduce un video, l'interfaccia viene disegnata con il server di prova) e crea MSI e MSIX.
@@ -63,8 +65,10 @@ Versione in `build.gradle.kts` (`appVersion`); deve crescere a ogni invio (1.1.0
 Immagini e testi in `../store/microsoft/`.
 
 ## Licenze
-libVLC è LGPL 2.1: usato come librerie dinamiche non modificate, con licenza e indicazioni sul sorgente in
-Impostazioni → Licenze. `fetch-vlc.ps1` esclude i moduli VLC che l'app non usa, tra cui quelli solo GPL noti.
-**Da verificare prima della pubblicazione**: le build ufficiali di VLC per Windows includono FFmpeg compilato con
-opzioni GPL nel modulo `libavcodec_plugin`; per una distribuzione strettamente LGPL serve una build di libVLC con
-`--disable-gpl` (come VLCKit su iOS).
+Il pacchetto usa una **libVLC 3 compilata da sorgente senza codice GPL** (`packaging/build-libvlc-lgpl.sh`, job
+`libvlc` del workflow): librerie esterne (FFmpeg, GnuTLS, libass…) configurate con `--disable-gpl --disable-gnuv3`,
+solo libVLC senza interfacce, nell'immagine Docker con cui VideoLAN compila VLC 3.0 per Windows. Licenza GNU LGPL
+2.1: librerie dinamiche non modificate, sostituibili; versione, opzioni di compilazione e sorgente in
+Impostazioni → Licenze (`BUILD-INFO.txt`). La prima compilazione per versione richiede alcune ore, poi resta in
+cache. `fetch-vlc.ps1` senza `-From` scarica invece la build ufficiale di VideoLAN, che contiene codice GPL: solo
+per sviluppo, mai per lo Store.

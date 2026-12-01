@@ -174,10 +174,8 @@ internal fun PlayerView(
     val cursorHidden = !ui.controlsVisible && ui.isPlaying && !ui.drawerOpen && sheet == null && !ui.blocking
     val keyFocus = remember { FocusRequester() }
     LaunchedEffect(sheet, ui.drawerOpen) { if (sheet == null && !ui.drawerOpen) runCatching { keyFocus.requestFocus() } }
-    // Esc: closes the channel list, then leaves full screen, then the player (navigator).
-    BackHandler(enabled = ui.drawerOpen || WindowControl.fullscreen) {
-        if (ui.drawerOpen) controller.setDrawer(false) else WindowControl.fullscreen = false
-    }
+    // Esc: closes the channel list; then the window leaves full screen, then the player closes (Main.kt).
+    BackHandler(enabled = ui.drawerOpen) { controller.setDrawer(false) }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
