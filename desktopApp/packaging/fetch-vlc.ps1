@@ -43,7 +43,9 @@ foreach ($dir in 'gui', 'lua', 'visualization', 'stream_out', 'control', 'servic
 foreach ($f in 'access\libdvdnav_plugin.dll', 'access\libdvdread_plugin.dll', 'access\libvnc_plugin.dll',
                'audio_filter\libdolby_surround_decoder_plugin.dll', 'codec\liba52_plugin.dll', 'codec\libdca_plugin.dll',
                'codec\libfaad_plugin.dll', 'codec\liblibmpeg2_plugin.dll', 'codec\libx264_plugin.dll', 'codec\libx265_plugin.dll',
-               'codec\libx26410b_plugin.dll', 'video_filter\libpostproc_plugin.dll') {
+               'codec\libx26410b_plugin.dll', 'video_filter\libpostproc_plugin.dll',
+               # Teletext through libzvbi (parts of it are GPL): VLC's own LGPL decoder (telx) reads teletext subtitles.
+               'codec\libzvbi_plugin.dll') {
   $p = Join-Path $plugins $f; if (Test-Path $p) { Remove-Item -Force $p }
 }
 # Plugin cache: libVLC starts without scanning every DLL.
