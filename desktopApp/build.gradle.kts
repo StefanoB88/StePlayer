@@ -11,7 +11,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val appVersion = "1.1.1"
+val appVersion = "1.1.2"
 
 kotlin {
     jvmToolchain(21)
@@ -166,6 +166,19 @@ tasks.register<JavaExec>("windowClicks") {
     environment("STEPLAYER_VLC", providers.environmentVariable("STEPLAYER_VLC").getOrElse(""))
     providers.gradleProperty("input").orNull?.let { systemProperty("input", it) }
     val data = providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-window").get().asFile.absolutePath)
+    systemProperty("steplayer.dataDir", data)
+    doFirst { File(data).deleteRecursively() }
+}
+
+// Development: full screen is never a trap (./gradlew :desktopApp:fullscreenExit -Pout=<dir> [-Pinput=robot|awt]):
+// on the real window every way in and out of full screen, from every kind of screen and from the player.
+tasks.register<JavaExec>("fullscreenExit") {
+    classpath = dev.runtimeClasspath
+    mainClass.set("com.steplayer.desktop.dev.FullscreenExitKt")
+    args = listOf(providers.gradleProperty("out").getOrElse("clicks"), providers.gradleProperty("server").getOrElse("http://127.0.0.1:8080"))
+    environment("STEPLAYER_VLC", providers.environmentVariable("STEPLAYER_VLC").getOrElse(""))
+    providers.gradleProperty("input").orNull?.let { systemProperty("input", it) }
+    val data = providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-fullscreen").get().asFile.absolutePath)
     systemProperty("steplayer.dataDir", data)
     doFirst { File(data).deleteRecursively() }
 }

@@ -1,8 +1,9 @@
 # StePlayer per Windows (desktopApp: Compose Desktop + libVLC): installer MSI e pacchetto MSIX per il Microsoft Store.
 # Parte da solo a ogni push che tocca l'app Windows o la logica condivisa, oppure a mano (Actions → Windows → Run workflow).
 # Prima di impacchettare prova l'app su Windows: libVLC riproduce un video, l'interfaccia viene disegnata con il server
-# di prova (catalogo inventato) e usata con il mouse, anche sulla finestra vera; le schermate sono tra gli artifact.
-# Se un clic non funziona il pacchetto non viene creato.
+# di prova (catalogo inventato) e usata con il mouse, anche sulla finestra vera, dove si prova anche ogni modo di entrare
+# e uscire dallo schermo intero; schermate e registri sono tra gli artifact.
+# Se un clic non funziona o dallo schermo intero non si esce, il pacchetto non viene creato.
 # Il pacchetto MSIX non va firmato: lo firma Microsoft quando viene pubblicato sullo Store.
 # libVLC è compilato da sorgente senza codice GPL (job "libvlc"): la prima volta per versione richiede alcune ore,
 # poi viene preso dalla cache.
@@ -122,7 +123,7 @@ jobs:
           ./gradlew :desktopApp:createReleaseDistributable :desktopApp:packageReleaseMsi --console=plain 2>&1 | Tee-Object -FilePath gradle-build.log
           if ($LASTEXITCODE -ne 0) { Report-Failure 'Compilazione' gradle-build.log }
 
-      - name: Prova su Windows (libVLC + interfaccia + mouse)
+      - name: Prova su Windows (libVLC + interfaccia + mouse + schermo intero)
         shell: pwsh
         env:
           STEPLAYER_VLC: ${{ github.workspace }}\desktopApp\resources\windows-x64\vlc
@@ -153,9 +154,18 @@ jobs:
           ./gradlew :desktopApp:windowClicks "-Pout=$PWD\shots" --console=plain 2>&1 | Tee-Object -FilePath window-clicks.log
           $window = $LASTEXITCODE
           Select-String -Path window-clicks.log -Pattern '^finestra:|^OK|^ERRORE|^FINESTRA:' | ForEach-Object { Write-Host "::notice title=Mouse sulla finestra (Windows)::$($_.Line)" }
-          # Both checks always run, so one run of the workflow tells everything; either failing stops the package.
+          # Full screen is never a trap: on the real window every way in and out (keys, mouse, buttons), from every kind
+          # of screen and from the player; after each one the window is measured (whole monitor without title bar,
+          # then back exactly as it was). Screenshots of the whole screen: shots/intero-*.png.
+          ./gradlew :desktopApp:fullscreenExit "-Pout=$PWD\shots" --console=plain 2>&1 | Tee-Object -FilePath fullscreen-exit.log
+          $fullscreen = $LASTEXITCODE
+          Select-String -Path fullscreen-exit.log -Pattern '^schermo intero:|^ERRORE|^SCHERMO INTERO:' | ForEach-Object { Write-Host "::notice title=Uscita dallo schermo intero (Windows)::$($_.Line)" }
+          # The checks' own output next to the screenshots (artifact "Prova-schermate").
+          Copy-Item ui-clicks.log, window-clicks.log, fullscreen-exit.log -Destination shots -ErrorAction SilentlyContinue
+          # All the checks always run, so one run of the workflow tells everything; any of them failing stops the package.
           if ($clicks -ne 0) { Report-Failure 'Prova clic del mouse' ui-clicks.log }
           if ($window -ne 0) { Report-Failure 'Prova mouse sulla finestra' window-clicks.log }
+          if ($fullscreen -ne 0) { Report-Failure 'Prova uscita dallo schermo intero' fullscreen-exit.log }
           Stop-Process -Id $server.Id -Force
           if (-not (Test-Path shots\player-movie.png)) { Write-Host '::error title=Prova interfaccia::schermata del player mancante'; exit 1 }
 

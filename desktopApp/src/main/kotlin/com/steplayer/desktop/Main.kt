@@ -5,6 +5,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -22,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,22 +121,11 @@ fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Naviga
             com.steplayer.app.platform.Toasts.show("Zoom interfaccia ${(uiScale * 100).toInt()}%")
         }
         val back = remember { BackDispatcher() }
-        var lastPlacement by remember { mutableStateOf(state.placement.takeIf { it != WindowPlacement.Fullscreen } ?: WindowPlacement.Floating) }
+        // What to save as "last window" while the window is in full screen: its bounds before entering.
+        var windowedBounds by remember { mutableStateOf<String?>(null) }
 
-        // Full screen <-> the placement it came from (maximised or floating).
-        LaunchedEffect(Unit) {
-            snapshotFlow { WindowControl.fullscreen }.collect { fs ->
-                if (fs) {
-                    if (state.placement != WindowPlacement.Fullscreen) lastPlacement = state.placement
-                    state.placement = WindowPlacement.Fullscreen
-                } else if (state.placement == WindowPlacement.Fullscreen) {
-                    state.placement = lastPlacement
-                }
-            }
-        }
-
-        // Esc / mouse "back": first what is open on the screen (dialog, channel list), then full screen, then the
-        // previous screen. Full screen is never a trap: Esc always leaves it.
+        // Esc / mouse "back": first what is open on the screen (dialog, menu, channel list), then full screen, then
+        // the previous screen. Full screen is never a trap: Esc leaves it from any screen, F11 at once.
         fun goBack() {
             if (back.dispatch()) return
             if (WindowControl.fullscreen) { WindowControl.fullscreen = false; return }
@@ -142,7 +134,9 @@ fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Naviga
 
         Window(
             onCloseRequest = {
-                if (state.placement != WindowPlacement.Fullscreen) app.prefs.windowBounds = WindowBounds.of(state)
+                // Closed in full screen: the next start gets the window as it was before, not one as big as the screen.
+                val bounds = if (WindowControl.fullscreen || state.placement == WindowPlacement.Fullscreen) windowedBounds else WindowBounds.of(state)
+                if (bounds != null) app.prefs.windowBounds = bounds
                 exitApplication()
             },
             state = state,
@@ -152,15 +146,55 @@ fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Naviga
                 if (e.type != KeyEventType.KeyDown) return@Window false
                 when {
                     e.key == Key.F11 || (e.isAltPressed && e.key == Key.Enter) -> { WindowControl.toggleFullscreen(); true }
-                    e.key == Key.Escape -> { goBack(); true }
                     e.isCtrlPressed && (e.key == Key.Equals || e.key == Key.Plus || e.key == Key.NumPadAdd) -> { zoom(uiScale + 0.1f); true }
                     e.isCtrlPressed && (e.key == Key.Minus || e.key == Key.NumPadSubtract) -> { zoom(uiScale - 0.1f); true }
                     e.isCtrlPressed && (e.key == Key.Zero || e.key == Key.NumPad0) -> { zoom(1f); true }
                     else -> false
                 }
             },
+            // Esc after the screen had it: an open dialog or menu closes itself first (it takes the key), then goBack.
+            onKeyEvent = { e ->
+                if (e.type == KeyEventType.KeyDown && e.key == Key.Escape) { goBack(); true } else false
+            },
         ) {
             window.minimumSize = java.awt.Dimension(960, 600)
+            // The window follows WindowControl.fullscreen. Windows: the window itself without frame over its monitor
+            // (WindowsFullscreen); elsewhere, or if Windows refuses, Compose's own full-screen placement.
+            LaunchedEffect(window) {
+                var native = WindowsFullscreen.available
+                var lastPlacement = WindowPlacement.Floating
+                fun standard(fs: Boolean) {
+                    if (fs) {
+                        if (state.placement != WindowPlacement.Fullscreen) lastPlacement = state.placement
+                        state.placement = WindowPlacement.Fullscreen
+                    } else if (state.placement == WindowPlacement.Fullscreen) {
+                        state.placement = lastPlacement
+                    }
+                }
+                var entered = false
+                snapshotFlow { WindowControl.fullscreen }.collectLatest { fs ->
+                    if (!fs && !entered) return@collectLatest
+                    entered = fs
+                    if (fs) windowedBounds = WindowBounds.of(state)
+                    val handle = if (native) runCatching { window.windowHandle }.getOrDefault(0L) else 0L
+                    if (handle != 0L) {
+                        WindowsFullscreen.set(handle, fs) { error ->
+                            System.err.println("Schermo intero di Windows non riuscito, uso quello standard: $error")
+                            javax.swing.SwingUtilities.invokeLater { native = false; standard(WindowControl.fullscreen) }
+                        }
+                    } else {
+                        standard(fs)
+                        // A system that animates its full screen (macOS) ignores a request made meanwhile: the window
+                        // would stay as it is while the app believes otherwise. Ask again until they agree.
+                        repeat(8) {
+                            delay(500)
+                            if ((window.placement == WindowPlacement.Fullscreen) != fs) {
+                                window.placement = if (fs) WindowPlacement.Fullscreen else lastPlacement
+                            }
+                        }
+                    }
+                }
+            }
             AppRoot(app, nav, back, uiScale, goBack = { goBack() })
             if (onWindow != null) LaunchedEffect(Unit) { onWindow(window, nav) }
         }
@@ -203,8 +237,8 @@ fun AppRoot(app: StePlayerApp, nav: Navigator, back: BackDispatcher, uiScale: Fl
 }
 
 /**
- * In full screen: a hint on entering ("Esc or F11 to exit") and, while the mouse moves, an "exit full screen" button in
- * the top-right corner (the player has its own in its controls), so nobody is stuck without knowing the keys.
+ * In full screen: a hint on entering ("Esc or F11 to exit") and, while the mouse moves, an "exit full screen" button at
+ * the top centre (the player has its own in its controls), so nobody is stuck without knowing the keys.
  * It lies over every screen, so nothing here may listen to the mouse except the button itself while it is shown:
  * [lastMouseMove] comes from [AppRoot].
  */
@@ -224,23 +258,30 @@ private fun FullscreenOverlay(showButton: Boolean, lastMouseMove: Long) {
         buttonVisible = false
     }
     Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(fullscreen && hint, Modifier.align(Alignment.TopCenter).padding(top = 28.dp), enter = fadeIn(), exit = fadeOut()) {
-            Text(
-                "Premi Esc o F11 per uscire dallo schermo intero",
-                color = Color.White, style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xE6101426)).padding(horizontal = 22.dp, vertical = 12.dp),
-            )
-        }
-        AnimatedVisibility(fullscreen && showButton && buttonVisible, Modifier.align(Alignment.TopEnd).padding(16.dp), enter = fadeIn(), exit = fadeOut()) {
-            Row(
-                Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xE6101426))
-                    .clickable { WindowControl.fullscreen = false }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.FullscreenExit, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Esci da schermo intero", color = Color.White, style = MaterialTheme.typography.labelLarge)
+        // Top centre: the one place where no screen keeps its commands (top right has search, settings, TV guide:
+        // a button there made them unreachable with the mouse).
+        Column(
+            Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AnimatedVisibility(fullscreen && showButton && buttonVisible, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xE6101426))
+                        .clickable { WindowControl.fullscreen = false }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.FullscreenExit, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Esci da schermo intero", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            AnimatedVisibility(fullscreen && hint, enter = fadeIn(), exit = fadeOut()) {
+                Text(
+                    "Premi Esc o F11 per uscire dallo schermo intero",
+                    color = Color.White, style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xE6101426)).padding(horizontal = 22.dp, vertical = 12.dp),
+                )
             }
         }
     }

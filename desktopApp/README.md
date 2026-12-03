@@ -7,13 +7,13 @@ tastiera. Player **libVLC** con decodifica hardware.
 ## Struttura
 | Cartella | Contenuto |
 | --- | --- |
-| `src/main/kotlin/com/steplayer/desktop/` | `Main.kt` (finestra, schermo intero, zoom, tasto Indietro), `DesktopPlatform.kt` (database, credenziali, rete) |
+| `src/main/kotlin/com/steplayer/desktop/` | `Main.kt` (finestra, zoom, tasto Indietro), `WindowsFullscreen.kt` (schermo intero), `DesktopPlatform.kt` (database, credenziali, rete) |
 | `src/main/kotlin/com/steplayer/app/ui/` | Schermate portate da `androidApp` (stessi package): home, live, guida TV, film, serie, ricerca, impostazioni, download |
 | `src/main/kotlin/com/steplayer/app/platform/` | Sostituti delle API Android usate dalle schermate (testi, toast, Indietro, dimensioni finestra) |
 | `src/main/kotlin/com/steplayer/app/player/` | Player: `PlayerController` (dal controller Android), `PlayerUi`, `VideoSurface`, tasti, volume |
 | `src/main/kotlin/com/steplayer/app/player/vlc/` | Collegamento JNA a libVLC 3 scritto qui (nessun wrapper GPL) |
 | `src/main/strings-desktop.xml` | Testi diversi da Android (Windows al posto di Android/telecomando) |
-| `src/dev/` | Strumenti di sviluppo, fuori dal pacchetto: prova di libVLC, schermate senza finestra, prove dei clic del mouse |
+| `src/dev/` | Strumenti di sviluppo, fuori dal pacchetto: prova di libVLC, schermate senza finestra, prove dei clic del mouse e dello schermo intero |
 | `packaging/` | Manifest e script dell'MSIX per lo Store, download di libVLC |
 
 I testi vengono da `androidApp/src/main/res/values/strings.xml` (task `generateStrings`): una modifica lì vale per
@@ -25,10 +25,15 @@ Android e Windows.
 - **Hardware**: decodifica sulla GPU con Direct3D 11 (DXVA); il fotogramma viene scritto direttamente nella memoria di
   Skia e disegnato dalla GPU (Direct3D 12) a ogni refresh dello schermo, con filtro bicubico. Impostazioni → Decoder
   → Software per i rari casi di driver problematici.
-- **Schermo intero vero** (senza bordi, sopra la barra delle applicazioni): F11, Alt+Invio, doppio clic sul video o il
-  pulsante nei controlli. Il player si riapre in schermo intero se l'ultima volta lo era. Per uscire: Esc (sempre,
-  su qualunque schermata), F11, doppio clic, oppure il pulsante «Esci da schermo intero» che compare in alto a destra
-  muovendo il mouse; entrando viene mostrato per qualche secondo «Premi Esc o F11 per uscire».
+- **Schermo intero vero** (senza barra del titolo né bordi, sopra la barra delle applicazioni): F11, Alt+Invio, doppio
+  clic sul video, tasto F o il pulsante nei controlli. Il player si riapre in schermo intero se l'ultima volta lo era.
+  È la finestra stessa, senza cornice, grande come il monitor (`WindowsFullscreen.kt`), non la modalità esclusiva di
+  Java: quella lasciava la barra del titolo e riduceva l'app a icona appena si usava un'altra finestra.
+- **Uscire dallo schermo intero** non deve mai essere un problema: Esc (da qualunque schermata; se c'è un menu, un
+  pannello o l'elenco canali aperto, il primo Esc chiude quello), F11 e Alt+Invio (sempre, subito), doppio clic, tasto
+  F, il pulsante nei controlli del player, il tasto laterale del mouse, oppure il pulsante «Esci da schermo intero» che
+  compare in alto al centro muovendo il mouse; entrando viene mostrato per qualche secondo «Premi Esc o F11 per uscire».
+  All'uscita la finestra torna esattamente dov'era (ingrandita se lo era).
 - **Tasti nel player**: Spazio/K play-pausa · ←/→ ∓10 s (Maiusc ∓60 s) · ↑/↓ volume · M muto · F schermo intero ·
   PagSu/PagGiù o +/− canale · numeri: numero del canale · Backspace ultimo canale · C elenco canali · A audio ·
   S sottotitoli · I info · Ctrl+I statistiche · Esc esce dallo schermo intero, poi dal player.
@@ -49,7 +54,8 @@ pwsh desktopApp/packaging/fetch-vlc.ps1 -From <dir>  # libVLC LGPL (dal job libv
 ```
 Il workflow GitHub `.github/workflows/windows.yml` fa tutto su un PC Windows: scarica libVLC, compila, **prova l'app**
 (libVLC riproduce un video, l'interfaccia viene disegnata con il server di prova e usata con il mouse, anche sulla
-finestra vera con il mouse di Windows) e crea MSI e MSIX. Se un clic non funziona il pacchetto non viene creato.
+finestra vera con mouse e tastiera di Windows, dove si prova anche ogni modo di entrare e uscire dallo schermo intero)
+e crea MSI e MSIX. Se un clic non funziona o dallo schermo intero non si esce, il pacchetto non viene creato.
 
 ### Prove senza finestra (sviluppo)
 ```sh
@@ -58,6 +64,7 @@ finestra vera con il mouse di Windows) e crea MSI e MSIX. Se un clic non funzion
 ./gradlew :desktopApp:uiShots -Pout=shots                      # schermate principali e player in PNG
 ./gradlew :desktopApp:uiClicks -Pout=clicks                    # usa l'app solo con il mouse (fuori schermo): fallisce se un clic non risponde
 ./gradlew :desktopApp:windowClicks -Pout=clicks                # lo stesso sulla finestra vera (su Windows: mouse e tastiera del sistema)
+./gradlew :desktopApp:fullscreenExit -Pout=clicks              # finestra vera: ogni modo di entrare e uscire dallo schermo intero, da ogni schermata e dal player
 ./gradlew :desktopApp:uiShots -Pstore=1 -Pout=$PWD/store/microsoft/screenshots   # schermate 4K per lo Store
 node desktopApp/scripts/store-images.mjs                      # poster, box art, hero art dello Store
 ```
@@ -67,9 +74,13 @@ provano anche ciò che sta sopra le schermate (avviso e pulsante dello schermo i
 che copre tutta la finestra non deve ascoltare il mouse (`pointerInput`, `onPointerEvent`, `clickable`), altrimenti
 nessun clic arriva alle schermate sotto; il mouse si osserva dal contenitore (`AppRoot`).
 
+`fullscreenExit` legge pulsanti e scritte dalla finestra vera (il suo albero di accessibilità) e dopo ogni passaggio
+misura la finestra: a schermo intero copre tutto il monitor senza barra del titolo e senza niente davanti; fuori è
+esattamente dov'era prima. Chi cambia lo schermo intero, il tasto Esc o i pannelli del player la fa girare.
+
 ## Microsoft Store
 Il pacchetto MSIX (`packaging/AppxManifest.xml`, identità `SteDev88.StePlayer`) non va firmato: lo firma Microsoft.
-Versione in `build.gradle.kts` (`appVersion`); deve crescere a ogni invio (1.1.0 ha sostituito l'1.0.0 Electron; 1.1.1 corregge i clic del mouse).
+Versione in `build.gradle.kts` (`appVersion`); deve crescere a ogni invio (1.1.0 ha sostituito l'1.0.0 Electron; 1.1.1 corregge i clic del mouse; 1.1.2 schermo intero senza barra del titolo).
 Immagini e testi in `../store/microsoft/`.
 
 ## Licenze

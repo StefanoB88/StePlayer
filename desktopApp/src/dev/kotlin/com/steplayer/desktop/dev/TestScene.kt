@@ -113,23 +113,8 @@ class TestScene(width: Int, height: Int, density: Float = 1f, content: @Composab
 
     class Found(val label: String, val bounds: Rect) { val center: Offset get() = bounds.center }
 
-    private fun labels(n: SemanticsNode): List<String> =
-        n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
-            listOfNotNull(n.config.getOrNull(SemanticsProperties.EditableText)?.text)
-
-    private fun walk(n: SemanticsNode, out: MutableList<Found>) {
-        val b = n.boundsInWindow
-        if (b.width > 1f && b.height > 1f) labels(n).forEach { out += Found(it, b) }
-        n.children.forEach { walk(it, out) }
-    }
-
     /** Every text / icon description currently visible, topmost layer (menu, dialog) first. */
-    fun visible(): List<Found> = ui {
-        val out = ArrayList<Found>()
-        owners.asReversed().forEach { walk(it.unmergedRootSemanticsNode, out) }
-        out
-    }
+    fun visible(): List<Found> = ui { semanticsLabels(owners) }
 
     fun find(label: String, contains: Boolean = false, nth: Int = 0): Found? =
         visible().filter { if (contains) it.label.contains(label, ignoreCase = true) else it.label == label }.getOrNull(nth)
@@ -192,4 +177,22 @@ class TestScene(width: Int, height: Int, density: Float = 1f, content: @Composab
     }
 
     fun close() = ui { scene.close() }
+}
+
+private fun labels(n: SemanticsNode): List<String> =
+    n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+        n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+        listOfNotNull(n.config.getOrNull(SemanticsProperties.EditableText)?.text)
+
+private fun walk(n: SemanticsNode, out: MutableList<TestScene.Found>) {
+    val b = n.boundsInWindow
+    if (b.width > 1f && b.height > 1f) labels(n).forEach { out += TestScene.Found(it, b) }
+    n.children.forEach { walk(it, out) }
+}
+
+/** Texts and icon descriptions of [owners] (in the order they were added) with their bounds, topmost layer first. */
+internal fun semanticsLabels(owners: List<SemanticsOwner>): List<TestScene.Found> {
+    val out = ArrayList<TestScene.Found>()
+    owners.asReversed().forEach { walk(it.unmergedRootSemanticsNode, out) }
+    return out
 }
