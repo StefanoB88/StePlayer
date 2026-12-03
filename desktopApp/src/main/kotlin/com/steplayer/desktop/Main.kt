@@ -94,10 +94,10 @@ object WindowControl {
 fun main() = runApp()
 
 /**
- * The application. [app] and [onWindow] are for the development checks only (the real-window click test passes its own
- * data and is told when the window is up).
+ * The application. The parameters are for the development checks only: they pass their own data ([app]), are told
+ * when the window is up ([onWindow]) and may go on after the window is closed ([exitProcessOnClose] false).
  */
-fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Navigator) -> Unit)? = null) {
+fun runApp(app: StePlayerApp = StePlayerApp(), exitProcessOnClose: Boolean = true, onWindow: ((ComposeWindow, Navigator) -> Unit)? = null) {
     // Skia on Direct3D 12 on Windows (the default), with vsync: smooth UI and video on any refresh rate.
     System.setProperty("skiko.vsync.enabled", "true")
     val start: Route = runBlocking(Dispatchers.IO) {
@@ -107,7 +107,7 @@ fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Naviga
         if (source == null || !app.prefs.disclaimerAccepted) Route.Onboarding else Route.Main
     }
 
-    application {
+    application(exitProcessOnExit = exitProcessOnClose) {
         val saved = remember { WindowBounds.parse(app.prefs.windowBounds) }
         val state = rememberWindowState(
             placement = if (saved?.maximized == true) WindowPlacement.Maximized else WindowPlacement.Floating,

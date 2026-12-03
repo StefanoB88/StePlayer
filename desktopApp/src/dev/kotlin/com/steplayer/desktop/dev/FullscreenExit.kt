@@ -42,7 +42,8 @@ fun main(args: Array<String>) {
     app.prefs.uiScale = 1f
     app.prefs.windowBounds = null
     app.prefs.playerFullscreen = true
-    runApp(app) { window, nav ->
+    // The last check closes the window: the process must stay until the result is printed.
+    runApp(app, exitProcessOnClose = false) { window, nav ->
         thread(name = "fullscreen-exit") {
             val robot = if (useRobot) Robot().apply { autoDelay = 60; isAutoWaitForIdle = false } else null
             val code = try { FullscreenCheck(app, RealWindow(window, robot, out), nav, windows).run() } catch (e: Throwable) { e.printStackTrace(System.out); 1 }
@@ -565,14 +566,13 @@ private class FullscreenCheck(val app: StePlayerApp, val w: RealWindow, val nav:
             reset()
             Thread.sleep(800)
             enter(f11)
-            w.edt { w.window.dispatchEvent(WindowEvent(w.window, WindowEvent.WINDOW_CLOSING)) }
+            // The window is gone after this: nothing below may ask it anything.
+            javax.swing.SwingUtilities.invokeAndWait { w.window.dispatchEvent(WindowEvent(w.window, WindowEvent.WINDOW_CLOSING)) }
             Thread.sleep(800)
             val saved = app.prefs.windowBounds ?: fail("la posizione della finestra non è stata salvata")
-            val p = saved.split(',').map { it.toFloat() }
-            val s = w.scale.let { 1f } // window bounds are saved in dp = AWT units
-            if (Math.abs(p[2] * s - home.width) > 2 || Math.abs(p[3] * s - home.height) > 2) fail("salvata una finestra di ${p[2].toInt()}x${p[3].toInt()} invece di ${home.width}x${home.height}")
+            val p = saved.split(',').map { it.toFloat() } // saved in dp = AWT units
+            if (Math.abs(p[2] - home.width) > 2 || Math.abs(p[3] - home.height) > 2) fail("salvata una finestra di ${p[2].toInt()}x${p[3].toInt()} invece di ${home.width}x${home.height}")
         }
-        w.shot("intero-fine")
         println(if (failures == 0) "SCHERMO INTERO: tutte le $n prove superate" else "SCHERMO INTERO: $failures prove fallite su $n")
         return if (failures == 0) 0 else 1
     }
