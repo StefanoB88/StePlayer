@@ -202,6 +202,7 @@ fun main(args: Array<String>) {
     }
 
     scene.screenshot(File(out, "fine.png"))
+    println("CLIC: fotogramma medio %.0f ms".format(scene.averageFrameMs))
     println(if (failures == 0) "CLIC: tutte le $n prove superate" else "CLIC: $failures prove fallite su $n")
     System.exit(if (failures == 0) 0 else 1)
 }

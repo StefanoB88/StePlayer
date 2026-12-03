@@ -70,7 +70,15 @@ class TestScene(width: Int, height: Int, density: Float = 1f, content: @Composab
     /** Runs [block] on the UI thread (state the UI reads must change there). */
     fun <T> ui(block: () -> T): T =
         if (javax.swing.SwingUtilities.isEventDispatchThread()) block() else runBlocking(Dispatchers.Main) { block() }
-    private fun frame() = ui { surface.canvas.clear(0xFF000000.toInt()); scene.render(surface.canvas.asComposeCanvas(), System.nanoTime()) }
+    private var frames = 0L
+    private var frameNanos = 0L
+    /** Average time to draw a frame, in milliseconds (how fast this machine draws the UI off screen). */
+    val averageFrameMs: Double get() = if (frames == 0L) 0.0 else frameNanos / frames / 1e6
+    private fun frame() {
+        val t = System.nanoTime()
+        ui { surface.canvas.clear(0xFF000000.toInt()); scene.render(surface.canvas.asComposeCanvas(), System.nanoTime()) }
+        frames++; frameNanos += System.nanoTime() - t
+    }
 
     /** Same content at another size (pixels) and density: to mirror a real window. */
     fun resize(width: Int, height: Int, density: Float) {
@@ -153,7 +161,23 @@ class TestScene(width: Int, height: Int, density: Float = 1f, content: @Composab
         frame()
     }
 
-    fun doubleClick(p: Offset) { click(p); Thread.sleep(60); click(p) }
+    /**
+     * A double click at [p]: the four events one after the other with the times a hand gives them (the second press
+     * 110 ms after the first), without drawing in between. Drawing a frame between the two clicks made the double
+     * click depend on how fast the machine draws (over 300 ms on a PC without a graphics card: two single clicks).
+     */
+    fun doubleClick(p: Offset) {
+        moveTo(p)
+        val t = System.currentTimeMillis()
+        val down = PointerButtons(isPrimaryPressed = true)
+        ui {
+            scene.sendPointerEvent(PointerEventType.Press, p, timeMillis = t, buttons = down, button = PointerButton.Primary)
+            scene.sendPointerEvent(PointerEventType.Release, p, timeMillis = t + 30, buttons = PointerButtons(), button = PointerButton.Primary)
+            scene.sendPointerEvent(PointerEventType.Press, p, timeMillis = t + 110, buttons = down, button = PointerButton.Primary)
+            scene.sendPointerEvent(PointerEventType.Release, p, timeMillis = t + 140, buttons = PointerButtons(), button = PointerButton.Primary)
+        }
+        frame()
+    }
 
     /** Mouse wheel at [p]: positive [lines] scrolls down. */
     fun wheel(p: Offset, lines: Float) {
