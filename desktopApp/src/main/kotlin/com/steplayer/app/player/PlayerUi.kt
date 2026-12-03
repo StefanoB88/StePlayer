@@ -453,7 +453,7 @@ private fun Controls(
                 if (loading) {
                     CircularProgressIndicator(color = Palette.Accent, strokeWidth = 3.dp, modifier = Modifier.size(48.dp))
                 } else {
-                    Icon(if (ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(76.dp * 0.55f))
+                    Icon(if (ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (ui.isPlaying) R.string.pause else R.string.play), tint = Color.White, modifier = Modifier.size(76.dp * 0.55f))
                 }
             }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Forward10, stringResource(R.string.forward_10), { controller.seekBy(10_000); controller.showControls() }, size = 56.dp, tint = Color.White)

@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -86,11 +87,15 @@ object WindowControl {
     fun toggleFullscreen() { fullscreen = !fullscreen }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
-fun main() {
+fun main() = runApp()
+
+/**
+ * The application. [app] and [onWindow] are for the development checks only (the real-window click test passes its own
+ * data and is told when the window is up).
+ */
+fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Navigator) -> Unit)? = null) {
     // Skia on Direct3D 12 on Windows (the default), with vsync: smooth UI and video on any refresh rate.
     System.setProperty("skiko.vsync.enabled", "true")
-    val app = StePlayerApp()
     val start: Route = runBlocking(Dispatchers.IO) {
         val source = runCatching { app.core.sources.current() }.getOrNull()
         if (source != null) app.appScope.launch { runCatching { app.core.sync.syncIfStale(source.id) } }
@@ -156,24 +161,41 @@ fun main() {
             },
         ) {
             window.minimumSize = java.awt.Dimension(960, 600)
-            setSingletonImageLoaderFactory { ctx -> imageLoader(ctx, app) }
-            val base = LocalDensity.current
-            StePlayerTheme {
-                CompositionLocalProvider(
-                    LocalContext provides app, LocalBackDispatcher provides back,
-                    LocalDensity provides Density(base.density * uiScale, base.fontScale),
-                ) {
-                    BoxWithConstraints(
-                        Modifier.fillMaxSize().background(Palette.Background)
-                            .onPointerEvent(PointerEventType.Press) { if (it.button == PointerButton.Back) goBack() },
-                    ) {
-                        CompositionLocalProvider(LocalConfiguration provides Configuration(maxWidth.value.toInt(), maxHeight.value.toInt())) {
-                            AppNavHost(nav)
-                            UserSyncDialogHost(app)
-                            FullscreenOverlay(showButton = nav.current.route !is Route.Player)
-                            Box(Modifier.fillMaxSize()) { ToastHost() }
-                        }
-                    }
+            AppRoot(app, nav, back, uiScale, goBack = { goBack() })
+            if (onWindow != null) LaunchedEffect(Unit) { onWindow(window, nav) }
+        }
+    }
+}
+
+/**
+ * Everything inside the window. The development checks (UiShots, UiClicks) compose this same root, so what they
+ * click and draw is what the user gets, overlays included.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun AppRoot(app: StePlayerApp, nav: Navigator, back: BackDispatcher, uiScale: Float, goBack: () -> Unit) {
+    setSingletonImageLoaderFactory { ctx -> imageLoader(ctx, app) }
+    val base = LocalDensity.current
+    var lastMouseMove by remember { mutableStateOf(0L) }
+    StePlayerTheme {
+        CompositionLocalProvider(
+            LocalContext provides app, LocalBackDispatcher provides back,
+            LocalDensity provides Density(base.density * uiScale, base.fontScale),
+        ) {
+            // The mouse is watched here, on the parent of every screen: a parent sees the events of its children
+            // without taking them. (An overlay on top of the screens that listened to the mouse took every click.)
+            BoxWithConstraints(
+                Modifier.fillMaxSize().background(Palette.Background)
+                    .onPointerEvent(PointerEventType.Press) { if (it.button == PointerButton.Back) goBack() }
+                    .onPointerEvent(PointerEventType.Move, pass = PointerEventPass.Initial) {
+                        if (WindowControl.fullscreen) lastMouseMove = System.nanoTime()
+                    },
+            ) {
+                CompositionLocalProvider(LocalConfiguration provides Configuration(maxWidth.value.toInt(), maxHeight.value.toInt())) {
+                    AppNavHost(nav)
+                    UserSyncDialogHost(app)
+                    FullscreenOverlay(showButton = nav.current.route !is Route.Player, lastMouseMove = lastMouseMove)
+                    Box(Modifier.fillMaxSize()) { ToastHost() }
                 }
             }
         }
@@ -183,29 +205,25 @@ fun main() {
 /**
  * In full screen: a hint on entering ("Esc or F11 to exit") and, while the mouse moves, an "exit full screen" button in
  * the top-right corner (the player has its own in its controls), so nobody is stuck without knowing the keys.
+ * It lies over every screen, so nothing here may listen to the mouse except the button itself while it is shown:
+ * [lastMouseMove] comes from [AppRoot].
  */
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun FullscreenOverlay(showButton: Boolean) {
+private fun FullscreenOverlay(showButton: Boolean, lastMouseMove: Long) {
     val fullscreen = WindowControl.fullscreen
     var hint by remember { mutableStateOf(false) }
-    var lastMove by remember { mutableStateOf(0L) }
     var buttonVisible by remember { mutableStateOf(false) }
     LaunchedEffect(fullscreen) {
         hint = fullscreen
         if (fullscreen) { delay(3_500); hint = false }
     }
-    LaunchedEffect(lastMove) {
-        if (lastMove == 0L) return@LaunchedEffect
+    LaunchedEffect(lastMouseMove) {
+        if (lastMouseMove == 0L) return@LaunchedEffect
         buttonVisible = true
         delay(2_500)
         buttonVisible = false
     }
-    Box(
-        Modifier.fillMaxSize().onPointerEvent(PointerEventType.Move, pass = PointerEventPass.Initial) {
-            if (fullscreen) lastMove = System.nanoTime()
-        },
-    ) {
+    Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(fullscreen && hint, Modifier.align(Alignment.TopCenter).padding(top = 28.dp), enter = fadeIn(), exit = fadeOut()) {
             Text(
                 "Premi Esc o F11 per uscire dallo schermo intero",

@@ -13,7 +13,7 @@ tastiera. Player **libVLC** con decodifica hardware.
 | `src/main/kotlin/com/steplayer/app/player/` | Player: `PlayerController` (dal controller Android), `PlayerUi`, `VideoSurface`, tasti, volume |
 | `src/main/kotlin/com/steplayer/app/player/vlc/` | Collegamento JNA a libVLC 3 scritto qui (nessun wrapper GPL) |
 | `src/main/strings-desktop.xml` | Testi diversi da Android (Windows al posto di Android/telecomando) |
-| `src/dev/` | Strumenti di sviluppo, fuori dal pacchetto: prova di libVLC e schermate senza finestra |
+| `src/dev/` | Strumenti di sviluppo, fuori dal pacchetto: prova di libVLC, schermate senza finestra, prove dei clic del mouse |
 | `packaging/` | Manifest e script dell'MSIX per lo Store, download di libVLC |
 
 I testi vengono da `androidApp/src/main/res/values/strings.xml` (task `generateStrings`): una modifica lì vale per
@@ -48,20 +48,28 @@ Requisiti: JDK 21 (va bene la JBR di Android Studio).
 pwsh desktopApp/packaging/fetch-vlc.ps1 -From <dir>  # libVLC LGPL (dal job libvlc) nel pacchetto (solo su Windows)
 ```
 Il workflow GitHub `.github/workflows/windows.yml` fa tutto su un PC Windows: scarica libVLC, compila, **prova l'app**
-(libVLC riproduce un video, l'interfaccia viene disegnata con il server di prova) e crea MSI e MSIX.
+(libVLC riproduce un video, l'interfaccia viene disegnata con il server di prova e usata con il mouse, anche sulla
+finestra vera con il mouse di Windows) e crea MSI e MSIX. Se un clic non funziona il pacchetto non viene creato.
 
 ### Prove senza finestra (sviluppo)
 ```sh
 (cd tizenApp && NO_EXPIRY=1 node dev/server.mjs 8080)           # server di prova con catalogo inventato
 ./gradlew :desktopApp:vlcSmoke -Purl=<stream> -Pout=frame.png  # libVLC: eventi, tracce, statistiche, un fotogramma
 ./gradlew :desktopApp:uiShots -Pout=shots                      # schermate principali e player in PNG
+./gradlew :desktopApp:uiClicks -Pout=clicks                    # usa l'app solo con il mouse (fuori schermo): fallisce se un clic non risponde
+./gradlew :desktopApp:windowClicks -Pout=clicks                # lo stesso sulla finestra vera (su Windows: mouse e tastiera del sistema)
 ./gradlew :desktopApp:uiShots -Pstore=1 -Pout=$PWD/store/microsoft/screenshots   # schermate 4K per lo Store
 node desktopApp/scripts/store-images.mjs                      # poster, box art, hero art dello Store
 ```
 
+`Main.kt` espone `AppRoot`, il contenuto della finestra: gli strumenti qui sopra compongono quello, non una copia, così
+provano anche ciò che sta sopra le schermate (avviso e pulsante dello schermo intero, messaggi). Regola: un elemento
+che copre tutta la finestra non deve ascoltare il mouse (`pointerInput`, `onPointerEvent`, `clickable`), altrimenti
+nessun clic arriva alle schermate sotto; il mouse si osserva dal contenitore (`AppRoot`).
+
 ## Microsoft Store
 Il pacchetto MSIX (`packaging/AppxManifest.xml`, identità `SteDev88.StePlayer`) non va firmato: lo firma Microsoft.
-Versione in `build.gradle.kts` (`appVersion`); deve crescere a ogni invio (1.1.0 sostituisce l'1.0.0 Electron).
+Versione in `build.gradle.kts` (`appVersion`); deve crescere a ogni invio (1.1.0 ha sostituito l'1.0.0 Electron; 1.1.1 corregge i clic del mouse).
 Immagini e testi in `../store/microsoft/`.
 
 ## Licenze

@@ -11,7 +11,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val appVersion = "1.1.0"
+val appVersion = "1.1.1"
 
 kotlin {
     jvmToolchain(21)
@@ -142,4 +142,25 @@ tasks.register<JavaExec>("uiShots") {
     providers.gradleProperty("shots").orNull?.let { systemProperty("shots", it) }
     providers.gradleProperty("store").orNull?.let { systemProperty("store", it) }
     systemProperty("steplayer.dataDir", providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data").get().asFile.absolutePath))
+}
+
+// Development: mouse clicks on the real UI root, off screen (./gradlew :desktopApp:uiClicks -Pout=<dir> [-Pserver=<url>]).
+// Fails when a click does not do what it should.
+tasks.register<JavaExec>("uiClicks") {
+    classpath = dev.runtimeClasspath
+    mainClass.set("com.steplayer.desktop.dev.UiClicksKt")
+    args = listOf(providers.gradleProperty("out").getOrElse("clicks"), providers.gradleProperty("server").getOrElse("http://127.0.0.1:8080"))
+    environment("STEPLAYER_VLC", providers.environmentVariable("STEPLAYER_VLC").getOrElse(""))
+    systemProperty("steplayer.dataDir", providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-clicks").get().asFile.absolutePath))
+}
+
+// Development: the same, on the real window (./gradlew :desktopApp:windowClicks -Pout=<dir> [-Pinput=robot|awt]):
+// the app starts as for the user and is used with the operating system's mouse (Windows) or with posted mouse events.
+tasks.register<JavaExec>("windowClicks") {
+    classpath = dev.runtimeClasspath
+    mainClass.set("com.steplayer.desktop.dev.WindowClicksKt")
+    args = listOf(providers.gradleProperty("out").getOrElse("clicks"), providers.gradleProperty("server").getOrElse("http://127.0.0.1:8080"))
+    environment("STEPLAYER_VLC", providers.environmentVariable("STEPLAYER_VLC").getOrElse(""))
+    providers.gradleProperty("input").orNull?.let { systemProperty("input", it) }
+    systemProperty("steplayer.dataDir", providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-window").get().asFile.absolutePath))
 }

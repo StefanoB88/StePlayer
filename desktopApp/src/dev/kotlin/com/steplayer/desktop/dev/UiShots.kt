@@ -70,13 +70,9 @@ fun main(args: Array<String>) {
     fun shoot(name: String, route: Route, seconds: Double, before: (ImageComposeScene, Navigator) -> Unit = { _, _ -> }) {
         val nav = Navigator(route)
         val scene = ImageComposeScene(w, h, Density(density), coroutineContext = Dispatchers.Main) {
-            coil3.compose.setSingletonImageLoaderFactory { ctx -> com.steplayer.desktop.imageLoader(ctx, app) }
-            StePlayerTheme {
-                CompositionLocalProvider(LocalContext provides app, LocalBackDispatcher provides BackDispatcher(), LocalLifecycleOwner provides lifecycle) {
-                    BoxWithConstraints(Modifier.fillMaxSize().background(Palette.Background)) {
-                        CompositionLocalProvider(LocalConfiguration provides Configuration(maxWidth.value.toInt(), maxHeight.value.toInt())) { AppNavHost(nav) }
-                    }
-                }
+            // The real root of the window (overlays included), not a copy of it.
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycle) {
+                com.steplayer.desktop.AppRoot(app, nav, BackDispatcher(), 1f) { nav.pop() }
             }
         }
         val end = System.nanoTime() + (seconds * 1e9).toLong()
@@ -111,6 +107,20 @@ fun main(args: Array<String>) {
     }
     val only = System.getProperty("shots")?.split(',')?.toSet()
     fun want(n: String) = only == null || n in only
+    if (want("continue")) {
+        // "Continua a guardare": a film and an episode watched half way.
+        runBlocking(Dispatchers.IO) {
+            movieId?.let { app.core.catalog.movie(sourceId, it) }?.let { m ->
+                app.core.library.saveProgress(m.sourceId, ContentType.MOVIE, m.id, null, m.name, m.year?.toString(), m.poster, 40 * 60_000L, 90 * 60_000L)
+            }
+            seriesId?.let { app.core.catalog.seriesById(sourceId, it) }?.let { se ->
+                app.core.catalog.seriesDetail(se).episodes.firstOrNull()?.let { ep ->
+                    app.core.library.saveProgress(ep.sourceId, ContentType.EPISODE, ep.id, se.id, se.name, "S${ep.season} E${ep.number}", ep.image ?: se.cover, 20 * 60_000L, 45 * 60_000L)
+                }
+            }
+        }
+        shoot("continue", Route.Main, 4.0)
+    }
     if (want("onboarding")) shoot("onboarding", Route.Onboarding, 2.0)
     if (want("addsource")) shoot("addsource", Route.AddSource(first = true), 2.0)
     if (want("home")) shoot("home", Route.Main, 4.0)
