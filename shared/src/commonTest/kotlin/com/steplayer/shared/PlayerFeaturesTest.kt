@@ -64,14 +64,20 @@ class BufferAdvisorTest {
 
     @Test fun largeKeepsBigReserveButStartsFast() {
         val large = BufferAdvisor(BufferMode.LARGE).profile()
-        assertEquals(120_000, large.maxBufferMs)
-        assertEquals(30_000, large.minBufferMs)
+        assertEquals(300_000, large.maxBufferMs)
+        assertEquals(60_000, large.minBufferMs)
         assertEquals(2_000, large.bufferForPlaybackMs)
-        assertEquals(5_000, large.bufferForPlaybackAfterRebufferMs)
-        // ExoPlayer requires bufferForPlayback(AfterRebuffer) <= minBuffer.
-        assertTrue(large.bufferForPlaybackAfterRebufferMs <= large.minBufferMs)
+        assertEquals(8_000, large.bufferForPlaybackAfterRebufferMs)
         val normal = BufferAdvisor(BufferMode.NORMAL).profile()
-        assertEquals(BufferProfile("Normale", 15_000, 50_000, 1_500, 3_000, 8_000, 0.0), normal)
+        assertEquals(BufferProfile("Normale", 30_000, 150_000, 1_500, 4_000, 12_000, 120.0, 200), normal)
+        for (p in listOf(normal, large)) {
+            // ExoPlayer requires bufferForPlayback(AfterRebuffer) <= minBuffer <= maxBuffer.
+            assertTrue(p.bufferForPlaybackMs <= p.bufferForPlaybackAfterRebufferMs)
+            assertTrue(p.bufferForPlaybackAfterRebufferMs <= p.minBufferMs)
+            assertTrue(p.minBufferMs <= p.maxBufferMs)
+            // Zapping stays fast: playback starts after at most 2 s of data.
+            assertTrue(p.bufferForPlaybackMs <= 2_000)
+        }
     }
 }
 

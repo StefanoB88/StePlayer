@@ -23,14 +23,19 @@ final class HomeModel {
     var hero: [HeroItem] = []
     var recentMovies: [Movie] = []
     var recentSeries: [Series] = []
-    var continueWatching: [WatchProgress] = []
+    var continueWatching: [WatchProgress] = [] { didSet { if continueWatching != oldValue { loadPosters() } } }
     var recentChannels: [WatchProgress] = []
+    /// "Continua a guardare" on iPhone / iPad: the series poster of each episode card (episode stills are 16:9).
+    var posters: [String: String] = [:]
+    @ObservationIgnored private var seriesPosters: [String: String] = [:]
+    @ObservationIgnored private var core: StePlayerCore?
     @ObservationIgnored private var subs: [FlowSubscription] = []
     @ObservationIgnored private var boundSource: Int64 = -2
 
     var isEmpty: Bool { loaded && continueWatching.isEmpty && recentChannels.isEmpty && recentMovies.isEmpty && recentSeries.isEmpty }
 
     func bind(_ core: StePlayerCore, sourceId: Int64) {
+        self.core = core
         guard boundSource != sourceId else { return }
         boundSource = sourceId
         guard sourceId >= 0 else { subs = []; loaded = true; return }
@@ -57,6 +62,28 @@ final class HomeModel {
                 self.recentChannels = list
             },
         ]
+    }
+
+    /// Series covers for the episode cards, looked up once per series ("" = none).
+    private func loadPosters() {
+        guard let core else { return }
+        let items = continueWatching.filter { $0.type == ContentType.episode && $0.parentId != nil }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var out: [String: String] = [:]
+            for p in items {
+                guard let seriesId = p.parentId else { continue }
+                let key = "\(p.sourceId):\(seriesId)"
+                var cover = self.seriesPosters[key]
+                if cover == nil {
+                    cover = self.recentSeries.first(where: { $0.id == seriesId })?.cover
+                    if cover == nil, let s = try? await core.catalog.seriesById(sourceId: p.sourceId, id: seriesId) { cover = s.cover }
+                    self.seriesPosters[key] = cover ?? ""
+                }
+                if let cover, !cover.isEmpty { out[p.cardId] = cover }
+            }
+            if out != self.posters { self.posters = out }
+        }
     }
 
     /// Same mix as Android: 4 recent movies with a poster + 3 series with a cover.
@@ -136,15 +163,25 @@ struct HomeView: View {
                     SectionHeader(title: "Continua a guardare")
                     row {
                         ForEach(model.continueWatching, id: \.cardId) { p in
-                            WideCard(title: p.title, imageURL: p.image, subtitle: p.subtitle, progress: Double(p.fraction),
-                                     onRemove: { removeFromContinueWatching(p) }, focus: $focusedCard, focusID: p.cardId) {
-                                Task { await app.playProgress(p) }
-                            }
-                            .frame(width: wide ? 300 : 240)
-                            // Long press: on Apple TV (hold the select button) the only way to remove; on phones a
-                            // second way next to the "X".
-                            .contextMenu {
-                                Button("Rimuovi da Continua a guardare", systemImage: "xmark") { removeFromContinueWatching(p) }
+                            if Theme.isTV {
+                                WideCard(title: p.title, imageURL: p.image, subtitle: p.subtitle, progress: Double(p.fraction),
+                                         onRemove: { removeFromContinueWatching(p) }, focus: $focusedCard, focusID: p.cardId) {
+                                    Task { await app.playProgress(p) }
+                                }
+                                .frame(width: wide ? 300 : 240)
+                                // Apple TV: hold the select button to remove.
+                                .contextMenu {
+                                    Button("Rimuovi da Continua a guardare", systemImage: "xmark") { removeFromContinueWatching(p) }
+                                }
+                            } else {
+                                // iPhone / iPad: poster with play, progress, "i" (details) and "⋯" (menu).
+                                ContinueCard(
+                                    progress: p, poster: model.posters[p.cardId] ?? p.image, width: wide ? 150 : 118,
+                                    onPlay: { Task { await app.playProgress(p) } },
+                                    onDetails: { app.openProgressDetails(p) },
+                                    onPlayFromStart: { Task { await app.playProgress(p, fromStart: true) } },
+                                    onRemove: { removeFromContinueWatching(p) }
+                                )
                             }
                         }
                     }
@@ -233,6 +270,68 @@ struct HomeView: View {
     private func refresh() {
         guard app.activeId >= 0, !app.isSyncing else { return }
         app.userSync(app.activeId)
+    }
+}
+
+/// "Continua a guardare" on iPhone / iPad: poster with a play button (resumes), the progress under it, then "i"
+/// (film or series page) and "⋯" (details, from the start, remove). Apple TV keeps the 16:9 card.
+private struct ContinueCard: View {
+    let progress: WatchProgress
+    let poster: String?
+    let width: CGFloat
+    let onPlay: () -> Void
+    let onDetails: () -> Void
+    let onPlayFromStart: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onPlay) {
+                AspectBox(ratio: 2.0 / 3.0) {
+                    ArtImage(url: poster, title: progress.title, points: width * 1.5)
+                }
+                .overlay {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(.black.opacity(0.45), in: Circle())
+                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel([progress.title, progress.subtitle].compactMap { $0 }.joined(separator: " · "))
+            .accessibilityHint("Riprendi")
+            // Progress right under the artwork, full width.
+            ProgressBar(progress: max(0.02, Double(progress.fraction)), height: 3)
+            HStack(spacing: 0) {
+                Button(action: onDetails) {
+                    Image(systemName: "info.circle").font(.system(size: 20)).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .accessibilityLabel("Dettagli")
+                Rectangle().fill(Theme.outline).frame(width: 1, height: 22)
+                Menu {
+                    Button("Dettagli", systemImage: "info.circle", action: onDetails)
+                    Button("Dall'inizio", systemImage: "arrow.counterclockwise", action: onPlayFromStart)
+                    Button("Rimuovi da Continua a guardare", systemImage: "xmark", role: .destructive, action: onRemove)
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 20, weight: .semibold)).rotationEffect(.degrees(90))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .accessibilityLabel("Opzioni")
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .frame(height: 44)
+        }
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.posterRadius, style: .continuous))
+        .frame(width: width)
+        // Long press: the same options as "⋯".
+        .contextMenu {
+            Button("Dettagli", systemImage: "info.circle", action: onDetails)
+            Button("Dall'inizio", systemImage: "arrow.counterclockwise", action: onPlayFromStart)
+            Button("Rimuovi da Continua a guardare", systemImage: "xmark", role: .destructive, action: onRemove)
+        }
     }
 }
 

@@ -1,5 +1,25 @@
 package com.steplayer.app.ui.home
 
+import com.steplayer.shared.model.ContentType
+
+import com.steplayer.app.ui.components.ProgressBar
+
+import androidx.compose.ui.semantics.semantics
+
+import androidx.compose.ui.layout.ContentScale
+
+import androidx.compose.material.icons.rounded.Replay
+
+import androidx.compose.material.icons.rounded.MoreVert
+
+import androidx.compose.material.icons.outlined.Info
+
+import androidx.compose.foundation.layout.fillMaxHeight
+
+import androidx.compose.foundation.layout.aspectRatio
+
+import androidx.compose.foundation.border
+
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -138,12 +158,31 @@ data class HomeState(
     val recentChannels: List<WatchProgress> = emptyList(),
     val recentMovies: List<Movie> = emptyList(),
     val recentSeries: List<Series> = emptyList(),
+    /** "Continua a guardare" on phones: the series poster of each episode card (episode stills are 16:9). */
+    val posters: Map<String, String> = emptyMap(),
 ) {
     val isEmpty get() = !loading && continueWatching.isEmpty() && recentChannels.isEmpty() && recentMovies.isEmpty() && recentSeries.isEmpty()
 }
 
 class HomeViewModel(private val app: StePlayerApp) : ViewModel() {
     private val core = app.core
+    /** Series poster by "sourceId:seriesId" ("" = none), so each progress update doesn't query the catalog again. */
+    private val seriesPosters = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private suspend fun posters(cw: List<WatchProgress>, recentSeries: List<Series>): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (p in cw) {
+            val seriesId = p.parentId ?: continue
+            if (p.type != ContentType.EPISODE) continue
+            val key = "${p.sourceId}:$seriesId"
+            val cover = seriesPosters[key] ?: (
+                recentSeries.firstOrNull { it.id == seriesId }?.cover
+                    ?: runCatching { core.catalog.seriesById(p.sourceId, seriesId)?.cover }.getOrNull()
+                ).orEmpty().also { seriesPosters[key] = it }
+            if (cover.isNotBlank()) out[p.cardKey()] = cover
+        }
+        return out
+    }
 
     val state: StateFlow<HomeState> = combine(core.sources.activeSource, core.sources.sources) { a, b -> a to b }
         .flatMapLatest { (src, all) ->
@@ -159,7 +198,7 @@ class HomeViewModel(private val app: StePlayerApp) : ViewModel() {
                 } + se.filter { !it.cover.isNullOrBlank() }.take(3).map {
                     HeroItem(it.sourceId, it.id, it.name, it.cover, listOfNotNull(it.year?.toString(), it.genre).joinToString("  ·  "), true)
                 })
-                HomeState(false, src, all, hero, cw, ch, mv, se)
+                HomeState(false, src, all, hero, cw, ch, mv, se, posters(cw, se))
             }
         }
         .flowOn(Dispatchers.Default)
@@ -218,7 +257,7 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
     var refocusIndex by remember { mutableStateOf<Int?>(null) }
     val cwFocus = remember { mutableMapOf<String, FocusRequester>() }
     val afterCwFocus = remember { FocusRequester() }
-    val cwKey = { p: WatchProgress -> "${p.sourceId}:${p.type}:${p.itemId}" }
+    val cwKey = { p: WatchProgress -> p.cardKey() }
     LaunchedEffect(state.continueWatching) {
         val i = refocusIndex ?: return@LaunchedEffect
         refocusIndex = null
@@ -256,7 +295,18 @@ fun HomeScreen(actions: AppActions, onSwitchTab: (Tab) -> Unit) {
                         state = rememberRecencyRowState("${first.sourceId}:${first.type}:${first.itemId}"),
                         contentPadding = PaddingValues(horizontal = Dimens.Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(state.continueWatching, key = cwKey, contentType = { "wide" }) { p ->
+                        items(state.continueWatching, key = cwKey, contentType = { if (isTv) "wide" else "continue" }) { p ->
+                            if (!isTv) {
+                                // Phones and tablets: poster card with play, progress, "i" (details) and "⋮" (menu).
+                                ContinueCard(
+                                    p, state.posters[p.cardKey()] ?: p.image, Modifier.width(posterWidth),
+                                    onPlay = { actions.playProgress(p) },
+                                    onDetails = { actions.openProgressDetails(p) },
+                                    onPlayFromStart = { actions.playProgress(p, fromStart = true) },
+                                    onRemove = { vm.removeFromContinue(p) },
+                                )
+                                return@items
+                            }
                             val focus = remember { FocusRequester() }
                             DisposableEffect(p) {
                                 cwFocus[cwKey(p)] = focus
@@ -535,5 +585,71 @@ private fun RefreshButton(refreshing: Boolean, onClick: () -> Unit) {
         Icon(Icons.Rounded.Refresh, null, tint = Palette.TextPrimary, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation?.value ?: 0f })
         Spacer(Modifier.width(6.dp))
         Text(stringResource(R.string.refresh), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+    }
+}
+
+/** Identity of a "Continua a guardare" card: a film and an episode can carry the same id at the provider. */
+private fun WatchProgress.cardKey() = "$sourceId:$type:$itemId"
+
+/**
+ * "Continua a guardare" on phones and tablets: poster with a play button (resumes), the progress under it, then
+ * "i" (film or series page) and "⋮" (details, from the start, remove). TV keeps the 16:9 card (remote navigation).
+ */
+@Composable
+private fun ContinueCard(
+    p: WatchProgress,
+    poster: String?,
+    modifier: Modifier,
+    onPlay: () -> Unit,
+    onDetails: () -> Unit,
+    onPlayFromStart: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val shape = RoundedCornerShape(Dimens.PosterRadius)
+    var menu by remember { mutableStateOf(false) }
+    val label = listOfNotNull(p.title, p.subtitle).joinToString(" · ")
+    Column(modifier.clip(shape).background(Palette.Surface)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clickable(onClickLabel = stringResource(R.string.resume), onClick = onPlay)
+                .semantics { contentDescription = label },
+        ) {
+            ArtImage(poster, p.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(
+                Modifier.align(Alignment.Center).size(52.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .border(2.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(32.dp))
+            }
+        }
+        // Progress right under the artwork, full width.
+        ProgressBar(p.fraction.coerceAtLeast(0.02f), Modifier.fillMaxWidth(), height = 3.dp)
+        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = stringResource(R.string.details), onClick = onDetails), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Info, stringResource(R.string.details), tint = Palette.TextPrimary, modifier = Modifier.size(24.dp))
+            }
+            Box(Modifier.width(1.dp).height(22.dp).background(Palette.Outline))
+            Box(Modifier.weight(1f).fillMaxHeight().clickable { menu = true }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.MoreVert, stringResource(R.string.player_menu), tint = Palette.TextPrimary, modifier = Modifier.size(24.dp))
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Palette.SurfaceElevated) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.details)) },
+                        leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                        onClick = { menu = false; onDetails() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.restart)) },
+                        leadingIcon = { Icon(Icons.Rounded.Replay, null) },
+                        onClick = { menu = false; onPlayFromStart() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.remove_continue)) },
+                        leadingIcon = { Icon(Icons.Rounded.Close, null) },
+                        onClick = { menu = false; onRemove() },
+                    )
+                }
+            }
+        }
     }
 }

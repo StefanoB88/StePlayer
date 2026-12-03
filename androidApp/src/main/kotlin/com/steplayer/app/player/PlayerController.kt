@@ -280,10 +280,14 @@ class PlayerController(
                 ordered.filter { it.name !in failedDecoders }.ifEmpty { ordered }
             },
         )
-        // Buffer profile from the shared BufferAdvisor (Normale / Grande, auto-escalated on stalls).
+        // Buffer profile from the shared BufferAdvisor (Normale / Grande, auto-escalated on stalls). Time is a target, memory
+        // the limit: ExoPlayer's buffer lives in the Java heap, so read-ahead stops at a third of it (or the profile's
+        // budget). Typical IPTV bitrates get the full minutes of reserve; 4K on a low-memory TV box stays safe.
+        val heapBudget = (Runtime.getRuntime().maxMemory() / 3).coerceAtMost(profile.readAheadMb * 1024L * 1024L)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(profile.minBufferMs, profile.maxBufferMs, profile.bufferForPlaybackMs, profile.bufferForPlaybackAfterRebufferMs)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setTargetBufferBytes(heapBudget.coerceIn(16L * 1024 * 1024, Int.MAX_VALUE.toLong()).toInt())
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         return ExoPlayer.Builder(context, renderers)
             .setLoadControl(loadControl)

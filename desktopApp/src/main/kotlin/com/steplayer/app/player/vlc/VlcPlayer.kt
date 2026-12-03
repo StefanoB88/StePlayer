@@ -192,7 +192,10 @@ class VlcPlayer(
      * Opens [url] (http(s), file path or file:// URL). [cachingMs]: network buffer; [startMs] > 0 starts there
      * (VOD resume). Headers: VLC's http module only takes a user agent and a referrer.
      */
-    fun open(url: String, userAgent: String?, referrer: String?, cachingMs: Int, startMs: Long, isLive: Boolean) {
+    fun open(
+        url: String, userAgent: String?, referrer: String?, cachingMs: Int, startMs: Long, isLive: Boolean,
+        readAheadMs: Int = 30_000, liveDelayMs: Int = 15_000, readAheadMb: Int = 64,
+    ) {
         check(!released)
         val m = if (url.startsWith("/") || (AppDirs.isWindows && url.length > 2 && url[1] == ':')) vlc.libvlc_media_new_path(instance, url)
         else vlc.libvlc_media_new_location(instance, url)
@@ -203,6 +206,15 @@ class VlcPlayer(
         if (!userAgent.isNullOrBlank()) vlc.libvlc_media_add_option(m, ":http-user-agent=$userAgent")
         if (!referrer.isNullOrBlank()) vlc.libvlc_media_add_option(m, ":http-referrer=$referrer")
         if (isLive) vlc.libvlc_media_add_option(m, ":clock-jitter=0")
+        // Reserve against network drops: HLS reads up to [readAheadMs] ahead (live: [liveDelayMs] behind the edge);
+        // plain HTTP files (MP4/MKV/AVI) go through VLC's prefetch filter with a [readAheadMb] memory buffer.
+        vlc.libvlc_media_add_option(m, ":adaptive-maxbuffer=$readAheadMs")
+        vlc.libvlc_media_add_option(m, ":adaptive-livedelay=$liveDelayMs")
+        val path = url.substringBefore('?').lowercase()
+        if (!isLive && url.startsWith("http", ignoreCase = true) && !path.endsWith(".m3u8") && !path.endsWith(".mpd")) {
+            vlc.libvlc_media_add_option(m, ":stream-filter=prefetch")
+            vlc.libvlc_media_add_option(m, ":prefetch-buffer-size=${readAheadMb * 1024}")
+        }
         if (startMs > 1000 && !isLive) vlc.libvlc_media_add_option(m, ":start-time=${startMs / 1000.0}")
         frames.clear()
         vlc.libvlc_media_player_set_media(mp, m)

@@ -614,20 +614,32 @@ final class AppModel {
     }
 
     /// Opens an item from "Continua a guardare" / "Canali recenti" (Android `playProgress`).
-    func playProgress(_ p: WatchProgress) async {
+    /// `fromStart`: "Dall'inizio" instead of resuming at the saved position.
+    func playProgress(_ p: WatchProgress, fromStart: Bool = false) async {
         if p.type == ContentType.live {
             if let ch = try? await core.catalog.channel(sourceId: p.sourceId, id: p.itemId) { playChannel(ch, categoryId: nil) }
         } else if p.type == ContentType.movie {
-            if let movie = try? await core.catalog.movie(sourceId: p.sourceId, id: p.itemId) { play(.movie(movie)) }
+            if let movie = try? await core.catalog.movie(sourceId: p.sourceId, id: p.itemId) { play(.movie(movie), fromStart: fromStart) }
         } else if p.type == ContentType.episode, let seriesId = p.parentId {
             guard let series = try? await core.catalog.seriesById(sourceId: p.sourceId, id: seriesId) else { return }
             let detail = try? await core.catalog.seriesDetail(series: series)
             let all = detail?.episodes ?? []
             if let ep = all.first(where: { $0.id == p.itemId }) {
-                play(.episode(series, ep, all: all))
+                play(.episode(series, ep, all: all), fromStart: fromStart)
             } else if let ep = try? await core.catalog.episode(sourceId: p.sourceId, id: p.itemId) {
-                play(.episode(series, ep, all: [ep]))
+                play(.episode(series, ep, all: [ep]), fromStart: fromStart)
             }
+        } else if p.type == ContentType.series {
+            open(.series(sourceId: p.sourceId, id: p.itemId))
+        }
+    }
+
+    /// "i" on a "Continua a guardare" card: the film's page, or the series page for an episode.
+    func openProgressDetails(_ p: WatchProgress) {
+        if p.type == ContentType.movie {
+            open(.movie(sourceId: p.sourceId, id: p.itemId))
+        } else if p.type == ContentType.episode, let seriesId = p.parentId {
+            open(.series(sourceId: p.sourceId, id: seriesId))
         } else if p.type == ContentType.series {
             open(.series(sourceId: p.sourceId, id: p.itemId))
         }

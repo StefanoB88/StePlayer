@@ -13,6 +13,11 @@ data class BufferProfile(
     val liveTargetOffsetMs: Int,
     /** AVPlayer preferredForwardBufferDuration in seconds (0 = system automatic). */
     val appleForwardBufferSec: Double,
+    /**
+     * Memory the player may use to read ahead, in MB. Platforms cap it to what the device can spare (Android: a third
+     * of the app heap): low-memory TV boxes keep a safe buffer, phones and PCs fill the whole [maxBufferMs].
+     */
+    val readAheadMb: Int = 64,
 )
 
 /**
@@ -46,8 +51,13 @@ class BufferAdvisor(private val mode: BufferMode) {
         private const val WINDOW_MS = 10 * 60_000L
         private const val STALLS_TO_ESCALATE = 2
 
-        val NORMAL = BufferProfile("Normale", 15_000, 50_000, 1_500, 3_000, 8_000, 0.0)
-        /** Big reserve once playing, but starts as fast as NORMAL-ish (2 s / 5 s after a rebuffer). */
-        val LARGE = BufferProfile("Grande", 30_000, 120_000, 2_000, 5_000, 20_000, 60.0)
+        /**
+         * Starts in 1.5 s (fast zapping) and then reads up to 2.5 minutes ahead on demand content: on a fast
+         * connection the reserve fills in seconds and survives most network drops. Live HLS stays 12 s behind the
+         * edge; after a stall it waits for 4 s of data so it doesn't stall again right away.
+         */
+        val NORMAL = BufferProfile("Normale", 30_000, 150_000, 1_500, 4_000, 12_000, 120.0, readAheadMb = 200)
+        /** Up to 5 minutes ahead, live 25 s behind the edge, 8 s of data after a stall; still starts in 2 s. */
+        val LARGE = BufferProfile("Grande", 60_000, 300_000, 2_000, 8_000, 25_000, 300.0, readAheadMb = 400)
     }
 }

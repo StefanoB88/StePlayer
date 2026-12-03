@@ -136,6 +136,18 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         guard let media else { onError?(EngineFailure(message: "Impossibile aprire lo stream")); return }
         if let ua = stream.headers["User-Agent"] { media.addOption(":http-user-agent=\(ua)") }
         media.addOption(":network-caching=\(bufferProfile.map { Int($0.bufferForPlaybackAfterRebufferMs) } ?? 3000)")
+        // Reserve against network drops (same as the Windows app): HLS reads ahead / stays behind the live edge,
+        // plain HTTP files (MKV/AVI) go through VLC's prefetch buffer, capped for iPhone / Apple TV memory.
+        if let p = bufferProfile {
+            media.addOption(":adaptive-maxbuffer=\(p.maxBufferMs)")
+            media.addOption(":adaptive-livedelay=\(p.liveTargetOffsetMs)")
+            let path = stream.url.split(separator: "?").first.map { $0.lowercased() } ?? ""
+            if !stream.isLive, stream.url.lowercased().hasPrefix("http"), !path.hasSuffix(".m3u8"), !path.hasSuffix(".mpd") {
+                let budgetMb = min(Int(p.readAheadMb), Int(ProcessInfo.processInfo.physicalMemory / 1_048_576 / 16))
+                media.addOption(":stream-filter=prefetch")
+                media.addOption(":prefetch-buffer-size=\(max(16, budgetMb) * 1024)")
+            }
+        }
         if let style = subtitleStyle {
             media.addOption(":freetype-rel-fontsize=\(Int(16 / max(0.5, Double(style.scale))))")
             media.addOption(":freetype-color=\(style.color == SubtitleColor.yellow ? 16776960 : 16777215)")

@@ -96,11 +96,20 @@ class AppActions(private val nav: Navigator, @Suppress("unused") private val con
     fun playMovie(m: Movie, startMs: Long = -1) = PlayerLauncher.movie(context, m.sourceId, m.id, startMs)
 
     /** Opens an item from "continue watching" / "recent channels". */
-    fun playProgress(p: WatchProgress) = when (p.type) {
+    /** [fromStart]: "Dall'inizio" instead of resuming at the saved position. */
+    fun playProgress(p: WatchProgress, fromStart: Boolean = false) = when (p.type) {
         ContentType.LIVE -> PlayerLauncher.live(context, p.sourceId, p.itemId, null)
-        ContentType.MOVIE -> PlayerLauncher.movie(context, p.sourceId, p.itemId, -1)
-        ContentType.EPISODE -> PlayerLauncher.episode(context, p.sourceId, p.parentId.orEmpty(), p.itemId, -1)
+        ContentType.MOVIE -> PlayerLauncher.movie(context, p.sourceId, p.itemId, if (fromStart) 0 else -1)
+        ContentType.EPISODE -> PlayerLauncher.episode(context, p.sourceId, p.parentId.orEmpty(), p.itemId, if (fromStart) 0 else -1)
         ContentType.SERIES -> openSeries(p.sourceId, p.itemId)
+    }
+
+    /** "i" on a "Continua a guardare" card: the film's page, or the series page for an episode. */
+    fun openProgressDetails(p: WatchProgress) = when (p.type) {
+        ContentType.MOVIE -> openMovie(p.sourceId, p.itemId)
+        ContentType.EPISODE -> p.parentId?.let { openSeries(p.sourceId, it) } ?: Unit
+        ContentType.SERIES -> openSeries(p.sourceId, p.itemId)
+        ContentType.LIVE -> Unit
     }
 
     fun goToMainClearingStack() = nav.reset(Route.Main)

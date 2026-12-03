@@ -554,12 +554,13 @@ class PlayerController(
         // libVLC's network buffer: the profile's start buffer, larger for live (jitter of IPTV servers).
         val caching = if (s.isLive) currentProfile.bufferForPlaybackAfterRebufferMs.coerceIn(1_500, 8_000)
         else currentProfile.bufferForPlaybackAfterRebufferMs.coerceIn(1_000, 6_000)
+        val profile = currentProfile
         val url = if (s.isLocal()) s.url.removePrefix("file://") else s.url
         val speed = if (s.isLive) 1f else _ui.value.speed
         val audioDelay = _ui.value.audioDelayMs
         val subDelay = _ui.value.subtitleDelayMs
         vlc { p ->
-            p.open(url, ua, referrer, caching, startMs.coerceAtLeast(0), s.isLive)
+            p.open(url, ua, referrer, caching, startMs.coerceAtLeast(0), s.isLive, profile.maxBufferMs, profile.liveTargetOffsetMs, profile.readAheadMb)
             if (speed != 1f) p.setRate(speed)
             p.setAudioDelay(audioDelay)
             p.setSubtitleDelay(subDelay)
