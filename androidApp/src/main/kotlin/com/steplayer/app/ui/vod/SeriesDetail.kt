@@ -1,6 +1,7 @@
 package com.steplayer.app.ui.vod
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +32,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,6 +43,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -156,7 +161,7 @@ class SeriesDetailViewModel(private val app: StePlayerApp, private val sourceId:
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SeriesDetailScreen(sourceId: Long, id: String, actions: AppActions) {
+fun SeriesDetailScreen(sourceId: Long, id: String, actions: AppActions, focusEpisodeId: String? = null) {
     val vm = appViewModel(key = "series_${sourceId}_$id") { SeriesDetailViewModel(it, sourceId, id) }
     val state by vm.state.collectAsStateWithLifecycle()
     val isTv = LocalIsTv.current
@@ -172,6 +177,24 @@ fun SeriesDetailScreen(sourceId: Long, id: String, actions: AppActions) {
     // The header item (with the title) may be disposed once scrolled far away: past it, always collapsed.
     val collapse = rememberDetailCollapse(forceCollapsed = { list.firstVisibleItemIndex > 0 })
     val playFocus = remember { FocusRequester() }
+
+    // Opened on an episode ("i" of a "continue watching" card): its season is selected and the list scrolls to its
+    // row, once; later the user chooses seasons and scrolls freely (also after coming back from the player).
+    val focusEpisode = remember(focusEpisodeId, state.detail) {
+        focusEpisodeId?.let { target -> state.detail?.episodes?.firstOrNull { it.id == target } }
+    }
+    var focusDone by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(focusEpisode, state.selectedSeason) {
+        val ep = focusEpisode ?: return@LaunchedEffect
+        if (focusDone) return@LaunchedEffect
+        if (state.selectedSeason != ep.season) { vm.selectSeason(ep.season); return@LaunchedEffect }
+        val index = state.episodes.indexOfFirst { it.id == ep.id }
+        if (index < 0) return@LaunchedEffect
+        focusDone = true
+        // Items before the episodes: the header and, with more than one season, the season chips.
+        // A third of the screen down: clear of the top bar, with the previous episode still in view.
+        list.animateScrollToItem(1 + (if (state.seasons.size > 1) 1 else 0) + index, -(list.layoutInfo.viewportSize.height / 3))
+    }
 
     Box(Modifier.fillMaxSize().background(Palette.Background)) {
         val s = state.series
@@ -266,6 +289,7 @@ fun SeriesDetailScreen(sourceId: Long, id: String, actions: AppActions) {
                             progress = state.progress[ep.id],
                             download = state.downloads[ep.id],
                             showDownload = !isTv,
+                            highlighted = ep.id == focusEpisodeId,
                             modifier = Modifier.offset(y = pull * -40).padding(horizontal = gutter - 16.dp),
                             onPlay = {
                                 val p = state.progress[ep.id]
@@ -295,6 +319,7 @@ private fun EpisodeRow(
     progress: WatchProgress?,
     download: Download?,
     showDownload: Boolean,
+    highlighted: Boolean,
     modifier: Modifier,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
@@ -306,7 +331,8 @@ private fun EpisodeRow(
             .padding(horizontal = 16.dp, vertical = 5.dp)
             .focusHighlight(shape, 1.02f)
             .clip(shape)
-            .background(Palette.Surface)
+            .background(if (highlighted) Palette.Accent.copy(alpha = 0.14f).compositeOver(Palette.Surface) else Palette.Surface)
+            .then(if (highlighted) Modifier.border(2.dp, Palette.Accent, shape) else Modifier)
             .clickable(onClick = onPlay)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,

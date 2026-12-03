@@ -35,7 +35,8 @@ enum Route: Hashable {
     case search
     case settings
     case movie(sourceId: Int64, id: String)
-    case series(sourceId: Int64, id: String)
+    /// `episode`: the page opens on that episode (its season selected, the list scrolled to it, the row marked).
+    case series(sourceId: Int64, id: String, episode: String? = nil)
     case guide(sourceId: Int64, categoryId: String)
     case categories(sourceId: Int64, type: String)
     case connectionTest(sourceId: Int64)
@@ -69,7 +70,7 @@ struct MainShellRoot: View {
         case .search: SearchView()
         case .settings: SettingsView()
         case let .movie(sid, id): MovieDetailView(sourceId: sid, id: id)
-        case let .series(sid, id): SeriesDetailView(sourceId: sid, id: id)
+        case let .series(sid, id, episode): SeriesDetailView(sourceId: sid, id: id, focusEpisodeId: episode)
         case let .guide(sid, cat): GuideView(sourceId: sid, categoryId: cat)
         case let .categories(sid, type): CategoryVisibilityView(sourceId: sid, typeKey: type)
         case let .connectionTest(sid): ConnectionTestView(sourceId: sid)

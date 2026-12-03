@@ -19,7 +19,7 @@ object Routes {
     const val SEARCH = "search"
     const val SETTINGS = "settings"
     const val MOVIE = "movie/{sourceId}/{id}"
-    const val SERIES = "series/{sourceId}/{id}"
+    const val SERIES = "series/{sourceId}/{id}?episode={episode}"
     const val GUIDE = "guide/{sourceId}/{categoryId}"
     const val CATEGORIES = "categories/{sourceId}/{type}"
     const val CONNTEST = "conntest/{sourceId}"
@@ -37,7 +37,9 @@ class AppActions(private val nav: NavHostController, private val context: Contex
     fun openSearch() = nav.navigate(Routes.SEARCH)
     fun openSettings() = nav.navigate(Routes.SETTINGS)
     fun openMovie(sourceId: Long, id: String) = nav.navigate("movie/$sourceId/${enc(id)}")
-    fun openSeries(sourceId: Long, id: String) = nav.navigate("series/$sourceId/${enc(id)}")
+    /** [episodeId]: the series page opens on that episode (its season selected, the list scrolled to it, the row marked). */
+    fun openSeries(sourceId: Long, id: String, episodeId: String? = null) =
+        nav.navigate("series/$sourceId/${enc(id)}" + (episodeId?.let { "?episode=${enc(it)}" } ?: ""))
     fun openMovie(m: Movie) = openMovie(m.sourceId, m.id)
     fun openSeries(s: Series) = openSeries(s.sourceId, s.id)
     fun openGuide(sourceId: Long, categoryId: String) = nav.navigate("guide/$sourceId/${enc(categoryId)}")
@@ -64,10 +66,10 @@ class AppActions(private val nav: NavHostController, private val context: Contex
         ContentType.SERIES -> openSeries(p.sourceId, p.itemId)
     }
 
-    /** "i" on a "Continua a guardare" card: the film's page, or the series page for an episode. */
+    /** "i" on a "Continua a guardare" card: the film's page, or the series page on that episode. */
     fun openProgressDetails(p: WatchProgress) = when (p.type) {
         ContentType.MOVIE -> openMovie(p.sourceId, p.itemId)
-        ContentType.EPISODE -> p.parentId?.let { openSeries(p.sourceId, it) } ?: Unit
+        ContentType.EPISODE -> p.parentId?.let { openSeries(p.sourceId, it, episodeId = p.itemId) } ?: Unit
         ContentType.SERIES -> openSeries(p.sourceId, p.itemId)
         ContentType.LIVE -> Unit
     }

@@ -88,9 +88,15 @@ fun AppNavHost(startDestination: String, pendingRoute: String? = null, onRouteHa
         }
         composable(
             Routes.SERIES,
-            arguments = listOf(navArgument("sourceId") { type = NavType.LongType }, navArgument("id") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("sourceId") { type = NavType.LongType }, navArgument("id") { type = NavType.StringType },
+                navArgument("episode") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
         ) { entry ->
-            SeriesDetailScreen(entry.arguments!!.getLong("sourceId"), entry.arguments!!.getString("id")!!, actions)
+            SeriesDetailScreen(
+                entry.arguments!!.getLong("sourceId"), entry.arguments!!.getString("id")!!, actions,
+                focusEpisodeId = entry.arguments!!.getString("episode"),
+            )
         }
         composable(
             Routes.GUIDE,

@@ -5,6 +5,9 @@ import Shared
 struct SeriesDetailView: View {
     let sourceId: Int64
     let id: String
+    /// Opened on an episode ("i" of a "continue watching" card): its season is selected and the list scrolls to its
+    /// row, once; the row stays marked.
+    var focusEpisodeId: String? = nil
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -19,6 +22,7 @@ struct SeriesDetailView: View {
     @State private var isFavorite = false
     /// The title has reached the top bar: the bar turns solid with the title.
     @State private var heroAway = false
+    @State private var focusDone = false
 
     /// Big iPhones in landscape are "regular" wide but only ~430 pt tall: the tall tablet header hid the title and
     /// the play button below the fold, so they keep the phone layout.
@@ -58,66 +62,82 @@ struct SeriesDetailView: View {
     private func content(_ s: Series, topInset: CGFloat, compact: Bool) -> some View {
         ZStack(alignment: .top) {
             if compact { DetailBackdropBackground(image: detail?.backdrop ?? s.cover, title: s.name) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if compact {
-                        // iPad in landscape: header right under the top bar, the episodes start on the first screen.
-                        CompactDetailHeader(poster: s.cover, title: s.name, topInset: topInset) {
-                            titleBlock(s, topInset: topInset)
-                            Spacer().frame(height: 16)
-                            actionsBlock(s)
-                        }
-                        .padding(.bottom, 16)
-                    } else {
-                        BackdropHeader(image: detail?.backdrop ?? s.cover, title: s.name, height: (wide ? 360 : 280) + topInset)
-                        HStack(alignment: .bottom, spacing: 24) {
-                            if wide {
-                                AspectBox(ratio: 2.0 / 3.0) { ArtImage(url: s.cover, title: s.name, points: Theme.isTV ? 330 : 240) }
-                                    .frame(width: Theme.isTV ? 220 : 160)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if compact {
+                            // iPad in landscape: header right under the top bar, the episodes start on the first screen.
+                            CompactDetailHeader(poster: s.cover, title: s.name, topInset: topInset) {
+                                titleBlock(s, topInset: topInset)
+                                Spacer().frame(height: 16)
+                                actionsBlock(s)
                             }
-                            titleBlock(s, topInset: topInset)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.horizontal, 24)
-                        .offset(y: -90)
-
-                        actionsBlock(s)
+                            .padding(.bottom, 16)
+                        } else {
+                            BackdropHeader(image: detail?.backdrop ?? s.cover, title: s.name, height: (wide ? 360 : 280) + topInset)
+                            HStack(alignment: .bottom, spacing: 24) {
+                                if wide {
+                                    AspectBox(ratio: 2.0 / 3.0) { ArtImage(url: s.cover, title: s.name, points: Theme.isTV ? 330 : 240) }
+                                        .frame(width: Theme.isTV ? 220 : 160)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                                titleBlock(s, topInset: topInset)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             .padding(.horizontal, 24)
-                            .offset(y: -70)
-                    }
+                            .offset(y: -90)
 
-                    // The tall layout pulls chips and episodes up under the hero text; the compact one has no overlap.
-                    if seasons.count > 1 {
-                        CategoryChips(items: seasons.map { ChipItem(id: String($0), title: "Stagione \($0)") },
-                                      selected: selectedSeason.map { String($0) }) { season = Int32($0) }
-                            .frame(height: Theme.isTV ? 80 : 40)
-                            .padding(.horizontal, compact ? 8 : 0)
-                            .padding(.bottom, compact ? 8 : 0)
-                            .offset(y: compact ? 0 : -50)
-                    }
-
-                    if loadingEpisodes {
-                        ProgressView().tint(Theme.primary).frame(maxWidth: .infinity).padding(32)
-                    } else if episodes.isEmpty {
-                        Text("Nessun episodio disponibile").foregroundStyle(Theme.textSecondary).padding(24)
-                    } else {
-                        ForEach(episodes, id: \.id) { ep in
-                            EpisodeRow(episode: ep, progress: progress[ep.id], download: downloads[ep.id],
-                                       onPlay: { play(ep, fromStart: !((progress[ep.id]?.fraction ?? 1) < 0.95)) },
-                                       onDownload: {
-                                           #if os(iOS)
-                                           DownloadUI.tap(downloads[ep.id], app: app) { _ = try await app.core.downloads.downloadEpisode(series: s, episode: ep) }
-                                           #endif
-                                       })
-                                .padding(.horizontal, compact ? 8 : 0)
+                            actionsBlock(s)
+                                .padding(.horizontal, 24)
+                                .offset(y: -70)
                         }
-                        .offset(y: compact ? 0 : -40)
+
+                        // The tall layout pulls chips and episodes up under the hero text; the compact one has no overlap.
+                        if seasons.count > 1 {
+                            CategoryChips(items: seasons.map { ChipItem(id: String($0), title: "Stagione \($0)") },
+                                          selected: selectedSeason.map { String($0) }) { season = Int32($0) }
+                                .frame(height: Theme.isTV ? 80 : 40)
+                                .padding(.horizontal, compact ? 8 : 0)
+                                .padding(.bottom, compact ? 8 : 0)
+                                .offset(y: compact ? 0 : -50)
+                        }
+
+                        if loadingEpisodes {
+                            ProgressView().tint(Theme.primary).frame(maxWidth: .infinity).padding(32)
+                        } else if episodes.isEmpty {
+                            Text("Nessun episodio disponibile").foregroundStyle(Theme.textSecondary).padding(24)
+                        } else {
+                            ForEach(episodes, id: \.id) { ep in
+                                EpisodeRow(episode: ep, progress: progress[ep.id], download: downloads[ep.id],
+                                           highlighted: ep.id == focusEpisodeId,
+                                           onPlay: { play(ep, fromStart: !((progress[ep.id]?.fraction ?? 1) < 0.95)) },
+                                           onDownload: {
+                                               #if os(iOS)
+                                               DownloadUI.tap(downloads[ep.id], app: app) { _ = try await app.core.downloads.downloadEpisode(series: s, episode: ep) }
+                                               #endif
+                                           })
+                                    .padding(.horizontal, compact ? 8 : 0)
+                            }
+                            .offset(y: compact ? 0 : -40)
+                        }
                     }
                 }
+                .ignoresSafeArea(edges: .top)
+                .task(id: detail != nil) { await showFocusEpisode(proxy) }
             }
-            .ignoresSafeArea(edges: .top)
         }
+    }
+
+    /// Selects the season of the episode the page was opened on and scrolls to its row (once).
+    private func showFocusEpisode(_ proxy: ScrollViewProxy) async {
+        guard !focusDone, let target = focusEpisodeId,
+              let ep = detail?.episodes.first(where: { $0.id == target }) else { return }
+        focusDone = true
+        season = ep.season
+        // The rows of that season have to be laid out before the list can scroll to one of them.
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(target, anchor: .center) }
     }
 
     /// Title + meta line (year, rating, genre).
@@ -197,6 +217,7 @@ private struct EpisodeRow: View {
     let episode: Episode
     let progress: WatchProgress?
     let download: Download?
+    var highlighted = false
     let onPlay: () -> Void
     let onDownload: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -245,6 +266,10 @@ private struct EpisodeRow: View {
         }
         .padding(10)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Theme.primary.opacity(highlighted ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            if highlighted { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.primary, lineWidth: 2) }
+        }
         .padding(.horizontal, 16).padding(.vertical, 5)
     }
 }

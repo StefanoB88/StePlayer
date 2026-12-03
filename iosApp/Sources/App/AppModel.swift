@@ -179,7 +179,7 @@ final class AppModel {
                     try? await addSource(SourceInputM3u(name: "Lista di prova", listUrl: url, epgUrl: nil, userAgent: nil))
                 }
             }
-            if let target = env["STEPLAYER_DEMO_OPEN"] { // movie | series | guide | conntest | sendtv | addsource | editsource | subtitles | categories | pairing
+            if let target = env["STEPLAYER_DEMO_OPEN"] { // movie | series | episode | guide | conntest | sendtv | addsource | editsource | subtitles | categories | pairing
                 while phase != .ready { try? await Task.sleep(nanoseconds: 300_000_000) }
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 guard let id = active?.id else { return }
@@ -195,6 +195,15 @@ final class AppModel {
                         guard let self, let s = l.first, self.demoSubscription != nil else { return }
                         self.demoSubscription = nil
                         self.path = [.series(sourceId: id, id: s.id)]
+                    }
+                case "episode": // the series page opened on an episode, as "i" on a "continue watching" card: the last one
+                    demoSubscription = observeList(core.catalog.series(sourceId: id, categoryId: "__all__", limit: 1, offset: 0), as: Series.self) { [weak self] l in
+                        guard let self, let s = l.first, self.demoSubscription != nil else { return }
+                        self.demoSubscription = nil
+                        Task { @MainActor in
+                            let last = (try? await self.core.catalog.seriesDetail(series: s))?.episodes.last
+                            self.path = [.series(sourceId: id, id: s.id, episode: last?.id)]
+                        }
                     }
                 case "conntest":
                     path = [.connectionTest(sourceId: id)]
@@ -634,12 +643,12 @@ final class AppModel {
         }
     }
 
-    /// "i" on a "Continua a guardare" card: the film's page, or the series page for an episode.
+    /// "i" on a "Continua a guardare" card: the film's page, or the series page on that episode.
     func openProgressDetails(_ p: WatchProgress) {
         if p.type == ContentType.movie {
             open(.movie(sourceId: p.sourceId, id: p.itemId))
         } else if p.type == ContentType.episode, let seriesId = p.parentId {
-            open(.series(sourceId: p.sourceId, id: seriesId))
+            open(.series(sourceId: p.sourceId, id: seriesId, episode: p.itemId))
         } else if p.type == ContentType.series {
             open(.series(sourceId: p.sourceId, id: p.itemId))
         }
