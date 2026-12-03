@@ -133,8 +133,11 @@ class RealWindow(val window: ComposeWindow, private val robot: Robot?, private v
 
     // --------------------------------------------------------------------------------------------- keyboard
 
+    /** Posted keys go where the system would send them: to the component with the keyboard focus, when the window has it. */
     private fun postKey(id: Int, code: Int, modifiers: Int, ch: Char) = edt {
-        val target = SwingUtilities.getDeepestComponentAt(window, window.width / 2, window.height / 2) ?: window
+        val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+        val target = owner?.takeIf { it === window || SwingUtilities.isDescendingFrom(it, window) }
+            ?: SwingUtilities.getDeepestComponentAt(window, window.width / 2, window.height / 2) ?: window
         target.dispatchEvent(KeyEvent(target, id, System.currentTimeMillis(), modifiers, code, ch))
     }
 

@@ -172,6 +172,7 @@ private class FullscreenCheck(val app: StePlayerApp, val w: RealWindow, val nav:
         w.edt { WindowControl.fullscreen = false; nav.reset(Route.Main); w.window.extendedState = Frame.NORMAL }
         settle({ notWindowed(home) }, 6_000)
         if (w.edt { w.window.bounds } != home) { w.edt { w.window.bounds = home }; Thread.sleep(600) }
+        // On purpose the focus is asked for the window itself, not for its content: the keys must work all the same.
         w.edt { w.window.toFront(); w.window.requestFocus() }
         w.waitFor("Continua a guardare", timeoutMs = 10_000)
     }
@@ -262,6 +263,18 @@ private class FullscreenCheck(val app: StePlayerApp, val w: RealWindow, val nav:
         Thread.sleep(400)
         w.shot("intero-0-finestra")
 
+        step("fuoco della tastiera sulla cornice della finestra (non sul contenuto): F11, Alt+Invio ed Esc funzionano lo stesso") {
+            reset()
+            for (way in listOf(f11, altEnter)) {
+                w.edt { w.window.requestFocus() }
+                Thread.sleep(400)
+                enter(way)
+                w.edt { w.window.requestFocus() }
+                Thread.sleep(400)
+                if (escOut(1) != 1) fail("Esc")
+                expectWindowed("uscendo con Esc")
+            }
+        }
         step("F11 entra: tutto il monitor, senza barra del titolo, niente davanti; l'avviso dice come uscire") {
             reset()
             enter(f11)

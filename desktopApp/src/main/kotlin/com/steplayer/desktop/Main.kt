@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -158,6 +159,18 @@ fun runApp(app: StePlayerApp = StePlayerApp(), onWindow: ((ComposeWindow, Naviga
             },
         ) {
             window.minimumSize = java.awt.Dimension(960, 600)
+            // The keys are heard by the window's content. If the keyboard focus ends up on the window frame itself,
+            // F11 and Esc would do nothing (stuck in full screen with the keyboard): hand it on to the content.
+            DisposableEffect(window) {
+                val toContent = object : java.awt.event.FocusAdapter() {
+                    override fun focusGained(e: java.awt.event.FocusEvent) {
+                        val pane = window.contentPane
+                        javax.swing.SwingUtilities.getDeepestComponentAt(pane, pane.width / 2, pane.height / 2)?.requestFocusInWindow()
+                    }
+                }
+                window.addFocusListener(toContent)
+                onDispose { window.removeFocusListener(toContent) }
+            }
             // The window follows WindowControl.fullscreen. Windows: the window itself without frame over its monitor
             // (WindowsFullscreen); elsewhere, or if Windows refuses, Compose's own full-screen placement.
             LaunchedEffect(window) {
