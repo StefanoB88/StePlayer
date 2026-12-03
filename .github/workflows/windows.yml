@@ -148,12 +148,13 @@ jobs:
           ./gradlew :desktopApp:uiClicks "-Pout=$PWD\shots" --console=plain 2>&1 | Tee-Object -FilePath ui-clicks.log
           $clicks = $LASTEXITCODE
           Select-String -Path ui-clicks.log -Pattern '^ERRORE|^CLIC:' | ForEach-Object { Write-Host "::notice title=Clic del mouse::$($_.Line)" }
-          if ($clicks -ne 0) { Report-Failure 'Prova clic del mouse' ui-clicks.log }
           # The real window, started as for the user, with Windows' own mouse and keyboard events (screenshots in the artifact).
           try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { Write-Host "Risoluzione dello schermo non cambiata: $_" }
           ./gradlew :desktopApp:windowClicks "-Pout=$PWD\shots" --console=plain 2>&1 | Tee-Object -FilePath window-clicks.log
           $window = $LASTEXITCODE
-          Select-String -Path window-clicks.log -Pattern '^finestra:|^ERRORE|^FINESTRA:' | ForEach-Object { Write-Host "::notice title=Mouse sulla finestra (Windows)::$($_.Line)" }
+          Select-String -Path window-clicks.log -Pattern '^finestra:|^OK|^ERRORE|^FINESTRA:' | ForEach-Object { Write-Host "::notice title=Mouse sulla finestra (Windows)::$($_.Line)" }
+          # Both checks always run, so one run of the workflow tells everything; either failing stops the package.
+          if ($clicks -ne 0) { Report-Failure 'Prova clic del mouse' ui-clicks.log }
           if ($window -ne 0) { Report-Failure 'Prova mouse sulla finestra' window-clicks.log }
           Stop-Process -Id $server.Id -Force
           if (-not (Test-Path shots\player-movie.png)) { Write-Host '::error title=Prova interfaccia::schermata del player mancante'; exit 1 }

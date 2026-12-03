@@ -158,25 +158,33 @@ private fun drive(window: ComposeWindow, nav: Navigator, twin: TestScene, twinNa
         click(t(R.string.play), alsoTwin = false)
         expect("il clic non è arrivato: il player non si è aperto") { route() is Route.Player }
     }
-    step("finestra: doppio clic sul video = schermo intero, di nuovo = finestra") {
+    step("finestra: doppio clic sul video = schermo intero / finestra, di nuovo = come prima") {
         if (route() !is Route.Player) throw Failed("il player non è aperto")
         Thread.sleep(1800)
         shot("finestra-player")
+        // A new installation opens the player in full screen: a double click must switch, a second one switch back.
+        val before = WindowControl.fullscreen
         fun centre(): Point = edt { pane.locationOnScreen.let { Point(it.x + pane.width / 2, it.y + pane.height / 3) } }
         realClick(centre(), times = 2)
-        expect("il doppio clic non ha attivato lo schermo intero") { WindowControl.fullscreen }
+        expect("il doppio clic non ha cambiato lo schermo intero (era ${if (before) "attivo" else "spento"})") { WindowControl.fullscreen != before }
         Thread.sleep(1200)
-        shot("finestra-schermo-intero")
+        shot("finestra-player-dopo-doppio-clic")
         realClick(centre(), times = 2)
-        expect("il doppio clic non ha lasciato lo schermo intero") { !WindowControl.fullscreen }
+        expect("il secondo doppio clic non ha riportato lo schermo intero com'era") { WindowControl.fullscreen == before }
         Thread.sleep(500)
     }
-    if (robot != null) step("finestra: Esc torna indietro") {
-        // From the player when the (short) test film is still on, otherwise from the settings.
+    if (robot != null) step("finestra: Esc lascia lo schermo intero, poi torna indietro") {
+        // From the player when the (short) test film is still on, otherwise from the settings in full screen.
         if (route() !is Route.Player) { edt { nav.navigate(Route.Settings) }; Thread.sleep(600) }
-        val before = edt { nav.current }
+        edt { WindowControl.fullscreen = true }
+        Thread.sleep(1200)
+        val screen = edt { nav.current }
         robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE)
-        expect("Esc non ha chiuso la schermata") { nav.current !== before }
+        expect("Esc non ha lasciato lo schermo intero") { !WindowControl.fullscreen }
+        if (edt { nav.current } !== screen) throw Failed("il primo Esc ha anche chiuso la schermata")
+        Thread.sleep(800)
+        robot.keyPress(KeyEvent.VK_ESCAPE); robot.keyRelease(KeyEvent.VK_ESCAPE)
+        expect("il secondo Esc non ha chiuso la schermata") { nav.current !== screen }
     }
     shot("finestra-fine")
     println(if (failures == 0) "FINESTRA: tutte le $n prove superate" else "FINESTRA: $failures prove fallite su $n")

@@ -151,7 +151,10 @@ tasks.register<JavaExec>("uiClicks") {
     mainClass.set("com.steplayer.desktop.dev.UiClicksKt")
     args = listOf(providers.gradleProperty("out").getOrElse("clicks"), providers.gradleProperty("server").getOrElse("http://127.0.0.1:8080"))
     environment("STEPLAYER_VLC", providers.environmentVariable("STEPLAYER_VLC").getOrElse(""))
-    systemProperty("steplayer.dataDir", providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-clicks").get().asFile.absolutePath))
+    // A new installation every time (the player's "open in full screen" and the like start from their defaults).
+    val data = providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-clicks").get().asFile.absolutePath)
+    systemProperty("steplayer.dataDir", data)
+    doFirst { File(data).deleteRecursively() }
 }
 
 // Development: the same, on the real window (./gradlew :desktopApp:windowClicks -Pout=<dir> [-Pinput=robot|awt]):
@@ -162,5 +165,7 @@ tasks.register<JavaExec>("windowClicks") {
     args = listOf(providers.gradleProperty("out").getOrElse("clicks"), providers.gradleProperty("server").getOrElse("http://127.0.0.1:8080"))
     environment("STEPLAYER_VLC", providers.environmentVariable("STEPLAYER_VLC").getOrElse(""))
     providers.gradleProperty("input").orNull?.let { systemProperty("input", it) }
-    systemProperty("steplayer.dataDir", providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-window").get().asFile.absolutePath))
+    val data = providers.gradleProperty("dataDir").getOrElse(layout.buildDirectory.dir("dev-data-window").get().asFile.absolutePath)
+    systemProperty("steplayer.dataDir", data)
+    doFirst { File(data).deleteRecursively() }
 }

@@ -163,8 +163,7 @@ class TestScene(width: Int, height: Int, density: Float = 1f, content: @Composab
 
     /**
      * A double click at [p]: the four events one after the other with the times a hand gives them (the second press
-     * 110 ms after the first), without drawing in between. Drawing a frame between the two clicks made the double
-     * click depend on how fast the machine draws (over 300 ms on a PC without a graphics card: two single clicks).
+     * 110 ms after the first), without drawing in between, so it does not depend on how fast the machine draws.
      */
     fun doubleClick(p: Offset) {
         moveTo(p)

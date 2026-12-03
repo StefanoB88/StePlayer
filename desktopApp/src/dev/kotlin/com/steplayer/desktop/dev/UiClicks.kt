@@ -158,14 +158,17 @@ fun main(args: Array<String>) {
         click(first)
         expect("il pulsante «$first» non ha risposto") { scene.has(then) }
     }
-    step("player: doppio clic sul video = schermo intero, di nuovo = finestra") {
+    step("player: doppio clic sul video = schermo intero / finestra, di nuovo = come prima") {
         if (route() !is Route.Player) fail("il player non è aperto")
         scene.pump(600)
+        // A new installation opens the player in full screen, later it opens as it was left: either way a double
+        // click must switch, and a second one switch back.
+        val before = WindowControl.fullscreen
         scene.doubleClick(Offset(720f, 300f))
-        expect("il doppio clic non ha attivato lo schermo intero") { WindowControl.fullscreen }
+        expect("il doppio clic non ha cambiato lo schermo intero (era ${if (before) "attivo" else "spento"})") { WindowControl.fullscreen != before }
         scene.pump(600)
         scene.doubleClick(Offset(720f, 300f))
-        expect("il doppio clic non ha lasciato lo schermo intero") { !WindowControl.fullscreen }
+        expect("il secondo doppio clic non ha riportato lo schermo intero com'era") { WindowControl.fullscreen == before }
     }
     step("player: freccia Indietro") {
         if (route() !is Route.Player) fail("il player non è aperto")
