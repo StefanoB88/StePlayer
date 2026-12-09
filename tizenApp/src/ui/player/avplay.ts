@@ -164,6 +164,12 @@ export class AvPlayEngine implements PlayerEngine {
     try { av().setDisplayMethod(DISPLAY[mode] || DISPLAY[0]); } catch { /* ignore */ }
   }
 
+  // No speed control: AVPlay's setSpeed is trick play (whole multiples only: 2x, 4x…, without sound, and not with
+  // every kind of stream), not a watching speed like 1.25x.
+  readonly speeds: number[] = [];
+  readonly speed = 1;
+  setSpeed(rate: number): boolean { return rate === 1; }
+
   stats(): string[] {
     const lines: string[] = [statLine(t('Motore'), 'AVPlay (Samsung)')];
     try {

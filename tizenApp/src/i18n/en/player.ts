@@ -1,14 +1,18 @@
 // English texts (player). Key = the Italian text passed to t() in the code, value = English. See src/core/util/i18n.ts.
 // "Annulla" and "Chiudi" are in shell.ts (shared with the dialogs).
 export const EN_PLAYER: { [italian: string]: string } = {
-  // Controls (button tooltips, programme line)
+  // Controls (button tooltips, the row of named actions, programme line)
   'Indietro': 'Back',
   'Ultimo canale': 'Last channel',
   'Canali': 'Channels',
+  'Velocità ({v})': 'Speed ({v})',
+  'Episodi': 'Episodes',
+  'Audio e sottotitoli': 'Audio & subtitles',
+  'Altro': 'More',
+  'Prossimo episodio': 'Next episode',
   'Audio': 'Audio',
   'Sottotitoli': 'Subtitles',
   'Formato': 'Aspect ratio',
-  'Opzioni': 'Options',
   'Indietro 10 secondi': 'Back 10 seconds',
   'Avanti 10 secondi': 'Forward 10 seconds',
   'Nessuna informazione sul programma': 'No program information',
@@ -20,7 +24,13 @@ export const EN_PLAYER: { [italian: string]: string } = {
   'Riempi': 'Fill',
   'Zoom': 'Zoom',
 
-  // Subtitles menu
+  // Speed
+  'Velocità': 'Speed',
+  'Normale': 'Normal',
+  'Questo televisore non può riprodurre a questa velocità': "This TV can't play at this speed",
+
+  // Audio & subtitles menu
+  'Audio: {name}': 'Audio: {name}',
   'Lingua sottotitoli: {name}': 'Subtitle language: {name}',
   'Disattivati': 'Off',
   'Nessun sottotitolo in questo contenuto': 'No subtitles for this content',
@@ -36,7 +46,7 @@ export const EN_PLAYER: { [italian: string]: string } = {
   'Semitrasparente': 'Semi-transparent',
   'Pieno': 'Solid',
 
-  // Options menu
+  // "More" menu
   'Timer di spegnimento': 'Sleep timer',
   'Spegnimento alle {time}': 'Turns off at {time}',
   'Disattivato': 'Off',

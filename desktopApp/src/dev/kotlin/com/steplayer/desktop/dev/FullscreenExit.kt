@@ -400,7 +400,7 @@ private class FullscreenCheck(val app: StePlayerApp, val w: RealWindow, val nav:
             enter(f11)
             wiggle()
             val before = w.visible().size
-            click(t(R.string.subtitles))
+            click(t(R.string.audio_and_subtitles))
             expect("il pannello dei sottotitoli non si è aperto", 4_000) { w.visible().size > before + 2 }
             Thread.sleep(500)
             val open = w.visible().size

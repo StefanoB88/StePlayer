@@ -100,6 +100,8 @@ export const EN_SCREENS: { [italian: string]: string } = {
   'Categorie visibili · Film': 'Visible categories · Movies',
   'Categorie visibili · Serie': 'Visible categories · Series',
   'Nascondi le categorie che non ti interessano': "Hide the categories you don't care about",
+  "Lingua dell'app": 'App language',
+  'Automatica (lingua del televisore)': 'Automatic (TV language)',
   'Riproduzione': 'Playback',
   'Chiedi se stai ancora guardando': "Ask if you're still watching",
   'Mai': 'Never',

@@ -1,7 +1,9 @@
 package com.steplayer.shared
 
+import com.steplayer.shared.playback.BackgroundPause
 import com.steplayer.shared.playback.BufferAdvisor
 import com.steplayer.shared.playback.BufferProfile
+import com.steplayer.shared.playback.EpisodeEnding
 import com.steplayer.shared.playback.SessionState
 import com.steplayer.shared.playback.StopReason
 import com.steplayer.shared.playback.TrackInfo
@@ -111,5 +113,35 @@ class TracksTest {
         assertNull(Tracks.pickSubtitle(listOf(subEn, subIt), ita, auto, listOf("it")))
         assertEquals("s1", Tracks.pickSubtitle(subs, ita, PlayerSettings(subtitleMode = SubtitleMode.ALWAYS), listOf("it"))!!.id)
         assertNull(Tracks.pickSubtitle(subs, eng, PlayerSettings(subtitleMode = SubtitleMode.OFF), listOf("it")))
+    }
+}
+
+class PlayerRulesTest {
+    private val min = 60_000L
+
+    @Test fun nextEpisodeIsOfferedInTheLastPartOnly() {
+        // 45 minutes: 5% = the last 2 min 15 s.
+        assertEquals(135_000, EpisodeEnding.windowMs(45 * min))
+        assertFalse(EpisodeEnding.offersNext(45 * min - 135_001, 45 * min))
+        assertTrue(EpisodeEnding.offersNext(45 * min - 135_000, 45 * min))
+        assertTrue(EpisodeEnding.offersNext(45 * min - 1, 45 * min))
+        // Over: the countdown takes its place.
+        assertFalse(EpisodeEnding.offersNext(45 * min, 45 * min))
+        // Never less than 30 s (10 minutes), never more than 3 minutes (2 hours).
+        assertEquals(30_000, EpisodeEnding.windowMs(10 * min))
+        assertEquals(180_000, EpisodeEnding.windowMs(120 * min))
+        // Short clips and unknown lengths: never.
+        assertEquals(0, EpisodeEnding.windowMs(119_999))
+        assertFalse(EpisodeEnding.offersNext(100_000, 110_000))
+        assertFalse(EpisodeEnding.offersNext(0, 0))
+    }
+
+    @Test fun backgroundKeepsTheStreamForAWhile() {
+        assertTrue(BackgroundPause.resumesInPlace(isLive = false, awayMs = 9 * min))
+        assertFalse(BackgroundPause.resumesInPlace(isLive = false, awayMs = 10 * min + 1))
+        assertTrue(BackgroundPause.resumesInPlace(isLive = true, awayMs = 3_000))
+        assertFalse(BackgroundPause.resumesInPlace(isLive = true, awayMs = 6_000))
+        // A clock that went backwards: reopen.
+        assertFalse(BackgroundPause.resumesInPlace(isLive = false, awayMs = -1))
     }
 }

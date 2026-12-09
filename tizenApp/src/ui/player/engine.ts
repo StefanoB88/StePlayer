@@ -41,6 +41,12 @@ export interface PlayerEngine {
   selectText(index: number | null): void;
   /** 0 = fit, 1 = fill, 2 = zoom */
   setAspect(mode: number): void;
+  /** Playback speeds the engine can really do for films and episodes (1 included); empty = no speed control. */
+  readonly speeds: number[];
+  /** The speed in use for films and episodes (live always plays at 1). */
+  readonly speed: number;
+  /** Kept for the following films/episodes of this player. False when the device refuses it (nothing changes). */
+  setSpeed(rate: number): boolean;
   stats(): string[];
 }
 

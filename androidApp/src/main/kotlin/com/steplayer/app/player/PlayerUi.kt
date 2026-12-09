@@ -40,10 +40,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
@@ -51,9 +54,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.WifiOff
@@ -77,6 +78,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.steplayer.shared.model.Episode
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -125,7 +132,7 @@ import kotlinx.coroutines.delay
 private val TopScrim = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent))
 private val BottomScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))
 
-private enum class Sheet { AUDIO, TEXT, TEXT_TRACK, SUB_SIZE, SUB_COLOR, SUB_BG, ASPECT, SPEED, MENU, SLEEP, AUDIO_SYNC, SUB_SYNC }
+private enum class Sheet { AUDIO, TEXT, TEXT_TRACK, SUB_SIZE, SUB_COLOR, SUB_BG, ASPECT, SPEED, MENU, SLEEP, AUDIO_SYNC, SUB_SYNC, EPISODES }
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -159,6 +166,20 @@ fun PlayerScreen(
             controller.hideControls()
         }
     }
+
+    // Lock (phones and tablets): touches do nothing but show the unlock button for a few seconds; playback goes on.
+    var locked by rememberSaveable { mutableStateOf(false) }
+    var unlockTaps by remember { mutableIntStateOf(0) }
+    var unlockVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(locked, unlockTaps) {
+        unlockVisible = locked
+        if (locked) { delay(3_000); unlockVisible = false }
+    }
+    // An error or a question needs its buttons: the lock ends.
+    LaunchedEffect(ui.blocking, ui.session, ui.nextEpisode != null) {
+        if (ui.blocking || ui.session is SessionState.AskStillWatching || ui.nextEpisode != null) locked = false
+    }
+    BackHandler(enabled = locked) { unlockTaps++ }
 
     var seekBurst by remember { mutableStateOf<SeekBurst?>(null) }
     val drawerOpen by rememberUpdatedState(ui.drawerOpen)
@@ -197,11 +218,13 @@ fun PlayerScreen(
                     val r = c.boundsInWindow()
                     onVideoBounds(android.graphics.Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()))
                 }
-                .then(if (ui.isLive && !isTv) Modifier.verticalSwipeToZap(controller) else Modifier)
+                .then(if (ui.isLive && !isTv && !locked) Modifier.verticalSwipeToZap(controller) else Modifier)
                 .then(
                     // Phones/tablets with a seekable item: double tap left/right = ∓10 s. Elsewhere (TV remote,
                     // live channels) the plain tap, without the double-tap wait.
-                    if (!isTv && ui.canSeek) {
+                    if (locked) {
+                        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { unlockTaps++ }
+                    } else if (!isTv && ui.canSeek) {
                         Modifier.doubleTapToSeek(controller, burst = { seekBurst }, onBurst = { seekBurst = it }, onTap = onVideoTap)
                     } else {
                         Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onVideoTap() }
@@ -244,9 +267,18 @@ fun PlayerScreen(
         if (ui.pendingNumber.isNotEmpty()) NumberEntry(ui.pendingNumber, Modifier.align(Alignment.TopEnd))
 
         if (!ui.inPip) {
-            AnimatedVisibility(ui.controlsVisible && !ui.blocking, enter = fadeIn(tween(180)), exit = fadeOut(tween(220))) {
-                Controls(ui, loading, now, controller, isTv, onBack, onPip, onSheet = { sheet = it; controller.userInteraction() })
+            // Not under the end-of-episode prompt: it sits on the row of actions (and the episode is over).
+            AnimatedVisibility(ui.controlsVisible && !ui.blocking && !locked && ui.nextEpisode == null, enter = fadeIn(tween(180)), exit = fadeOut(tween(220))) {
+                Controls(
+                    ui, loading, now, controller, isTv, onBack, onPip,
+                    onLock = { locked = true; unlockTaps++; controller.hideControls() },
+                    onSheet = { sheet = it; controller.userInteraction() },
+                )
             }
+            AnimatedVisibility(
+                locked && unlockVisible, enter = fadeIn(tween(150)), exit = fadeOut(tween(250)),
+                modifier = Modifier.align(Alignment.TopEnd),
+            ) { UnlockButton(onUnlock = { locked = false; controller.showControls() }) }
             AnimatedVisibility(
                 ui.zapBanner && !ui.controlsVisible && !ui.drawerOpen,
                 enter = fadeIn(tween(150)), exit = fadeOut(tween(250)),
@@ -257,6 +289,12 @@ fun PlayerScreen(
                 enter = slideInHorizontally(tween(220)) { -it }, exit = slideOutHorizontally(tween(200)) { -it },
             ) { ChannelDrawer(ui, now, controller) }
             ui.nextEpisode?.let { NextEpisodePrompt(ui, controller, Modifier.align(Alignment.BottomEnd)) }
+            // Last part of the episode: the next one a tap away, without opening the controls (where the same
+            // action is in the bottom row). Remote controls use that row: here nothing takes the focus.
+            val offer = ui.nextOffer
+            if (offer != null && ui.nextEpisode == null && !ui.controlsVisible && !ui.drawerOpen && !ui.blocking && !locked && !isTv) {
+                NextOfferButton(offer, onPlay = controller::playNextEpisode, onDismiss = controller::dismissNextOffer, modifier = Modifier.align(Alignment.BottomEnd))
+            }
         }
     }
 
@@ -266,7 +304,7 @@ fun PlayerScreen(
                 stringResource(R.string.audio),
                 ui.audioTracks.map { it.label to it.selected },
                 onSelect = { i -> controller.selectTrack(C.TRACK_TYPE_AUDIO, ui.audioTracks[i]) },
-                onDismiss = { sheet = null },
+                onDismiss = { sheet = Sheet.TEXT },
             )
             Sheet.TEXT -> {
                 // Always reachable while watching: track, style (applied live, saved as the default) and delay.
@@ -280,6 +318,10 @@ fun PlayerScreen(
                     SubtitleBackground.OPAQUE to stringResource(R.string.sub_bg_opaque),
                 )
                 val entries = buildList {
+                    // One entry point for both (the "Audio e sottotitoli" action): the audio track first.
+                    if (ui.audioTracks.size > 1) {
+                        add("${stringResource(R.string.audio)}: ${ui.audioTracks.firstOrNull { it.selected }?.label ?: "—"}" to Sheet.AUDIO)
+                    }
                     if (ui.textTracks.isNotEmpty()) add("${stringResource(R.string.sub_track)}: $current" to Sheet.TEXT_TRACK)
                     else add(stringResource(if (ui.castDevice != null) R.string.cast_subtitles_unavailable else R.string.subtitles_none_available) to null)
                     add("${stringResource(R.string.sub_size)}: ${(style.scale * 100).toInt()}%" to Sheet.SUB_SIZE)
@@ -288,7 +330,7 @@ fun PlayerScreen(
                     if (ui.textTracks.isNotEmpty()) add(stringResource(R.string.subtitle_sync) to Sheet.SUB_SYNC)
                 }
                 MenuDialog(
-                    stringResource(R.string.subtitles),
+                    stringResource(R.string.audio_and_subtitles),
                     entries.map { it.first },
                     onSelect = { i -> textMenuIndex = i; sheet = entries[i].second ?: Sheet.TEXT },
                     onDismiss = { sheet = null },
@@ -341,6 +383,7 @@ fun PlayerScreen(
             )
             Sheet.MENU -> {
                 val entries = buildList {
+                    add(stringResource(R.string.aspect) to Sheet.ASPECT)
                     add(stringResource(R.string.sleep_timer) to Sheet.SLEEP)
                     add(stringResource(R.string.audio_sync) to Sheet.AUDIO_SYNC)
                     if (ui.textTracks.isNotEmpty()) add(stringResource(R.string.subtitle_sync) to Sheet.SUB_SYNC)
@@ -349,7 +392,7 @@ fun PlayerScreen(
                 }
                 val stats = stringResource(R.string.stats)
                 MenuDialog(
-                    stringResource(R.string.player_menu),
+                    stringResource(R.string.more),
                     entries.map { (label, _) -> if (label == stats) "$label: ${if (ui.statsVisible) "ON" else "OFF"}" else label },
                     onSelect = { i ->
                         val (label, next) = entries[i]
@@ -382,6 +425,12 @@ fun PlayerScreen(
             Sheet.SUB_SYNC -> DelayDialog(
                 stringResource(R.string.subtitle_sync), ui.subtitleDelayMs, step = 100, onChange = controller::setSubtitleDelay, onDismiss = { sheet = null },
             )
+            Sheet.EPISODES -> OptionsDialog(
+                stringResource(R.string.episodes),
+                ui.episodes.map { episodeLabel(it) to (it.id == ui.currentEpisodeId) },
+                onSelect = { i -> controller.playEpisode(ui.episodes[i].id) },
+                onDismiss = { sheet = null },
+            )
             Sheet.SPEED -> {
                 val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
                 OptionsDialog(
@@ -404,52 +453,42 @@ private fun Controls(
     isTv: Boolean,
     onBack: () -> Unit,
     onPip: (() -> Unit)?,
+    onLock: () -> Unit,
     onSheet: (Sheet) -> Unit,
 ) {
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (isTv) runCatching { playFocus.requestFocus() } }
 
     Box(Modifier.fillMaxSize()) {
-        // Top bar
+        // Top bar: leaving and the title on the left; on the right only the three buttons that act on the screen
+        // itself (cast, picture in picture, lock), so they are always all there, whatever the width and the title.
+        // Everything else is in the row of named actions at the bottom.
         Row(
             Modifier.fillMaxWidth().background(TopScrim).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), onBack, tint = Color.White)
+            RoundIconButton(if (isTv) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Close, stringResource(if (isTv) R.string.back else R.string.close), onBack, tint = Color.White)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(ui.title, style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sub = if (ui.isLive) ui.now?.title else ui.subtitle
                 if (!sub.isNullOrBlank()) Text(sub, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (ui.isLive && ui.hasLastChannel) {
-                RoundIconButton(Icons.Rounded.History, stringResource(R.string.last_channel), controller::lastChannel, tint = Color.White)
-            }
-            if (ui.isLive && ui.channels.size > 1) {
-                RoundIconButton(Icons.AutoMirrored.Rounded.List, stringResource(R.string.channel_list), { controller.setDrawer(true) }, tint = Color.White)
-            }
-            if (ui.audioTracks.size > 1) RoundIconButton(Icons.Rounded.Audiotrack, stringResource(R.string.audio), { onSheet(Sheet.AUDIO) }, tint = Color.White)
-            // Always visible: style and track choice even when the stream has no subtitles yet (or tracks load late).
-            RoundIconButton(Icons.Rounded.ClosedCaption, stringResource(R.string.subtitles), { onSheet(Sheet.TEXT) }, tint = Color.White)
-            RoundIconButton(Icons.Rounded.AspectRatio, stringResource(R.string.aspect), { onSheet(Sheet.ASPECT) }, tint = Color.White)
-            RoundIconButton(Icons.Rounded.Tune, stringResource(R.string.player_menu), { onSheet(Sheet.MENU) }, tint = Color.White)
-            if (!ui.isLive) RoundIconButton(Icons.Rounded.Speed, stringResource(R.string.speed), { onSheet(Sheet.SPEED) }, tint = Color.White)
             if (!isTv) {
+                Spacer(Modifier.width(8.dp))
+                // Until Google Cast is ready (or where it is missing) its place is kept by the dimmed icon.
+                CastButton(unavailable = { RoundIconButton(Icons.Rounded.Cast, stringResource(R.string.cast), {}, tint = Color.White, enabled = false) })
                 if (onPip != null) RoundIconButton(Icons.Rounded.PictureInPictureAlt, stringResource(R.string.pip), onPip, tint = Color.White)
-                CastButton()
+                RoundIconButton(Icons.Rounded.Lock, stringResource(R.string.lock_controls), onLock, tint = Color.White)
             }
         }
 
         // Center transport
         Row(
             Modifier.align(Alignment.Center),
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            horizontalArrangement = Arrangement.spacedBy(36.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Episodes: previous / next episode on the outside of ∓10 s (dimmed and skipped by the D-pad when there is none).
-            ui.episodeNav?.let { nav ->
-                RoundIconButton(Icons.Rounded.SkipPrevious, stringResource(R.string.previous_episode_button), controller::playPreviousEpisode, size = 56.dp, tint = Color.White, enabled = nav.hasPrevious)
-            }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Replay10, stringResource(R.string.rewind_10), { controller.seekBy(-10_000); controller.showControls() }, size = 56.dp, tint = Color.White)
             // One focus target for both states: on TV the focus used to vanish when the spinner
             // was swapped for the play/pause button (or back) while the controls were open.
@@ -466,21 +505,127 @@ private fun Controls(
                 if (loading) {
                     CircularProgressIndicator(color = Palette.Accent, strokeWidth = 3.dp, modifier = Modifier.size(48.dp))
                 } else {
-                    Icon(if (ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(76.dp * 0.55f))
+                    Icon(if (ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (ui.isPlaying) R.string.pause else R.string.play), tint = Color.White, modifier = Modifier.size(76.dp * 0.55f))
                 }
             }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Forward10, stringResource(R.string.forward_10), { controller.seekBy(10_000); controller.showControls() }, size = 56.dp, tint = Color.White)
-            ui.episodeNav?.let { nav ->
-                RoundIconButton(Icons.Rounded.SkipNext, stringResource(R.string.next_episode_button), controller::playNextEpisode, size = 56.dp, tint = Color.White, enabled = nav.hasNext)
-            }
         }
 
-        // Bottom: seek bar (VOD) or EPG info (live)
+        // Bottom: seek bar (VOD) or EPG info (live), then the named actions.
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomScrim).padding(horizontal = 24.dp, vertical = 18.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomScrim).padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 10.dp),
         ) {
             if (ui.isLive) LiveInfo(ui, now) else SeekBar(ui, controller)
+            Spacer(Modifier.height(6.dp))
+            ActionRow(playerActions(ui, controller, onSheet))
         }
+    }
+}
+
+private class PlayerAction(val icon: ImageVector, val label: String, val enabled: Boolean = true, val accent: Boolean = false, val onClick: () -> Unit)
+
+/** "1x", "1.5x", "0.75x". */
+private fun speedLabel(speed: Float): String = (if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "x"
+
+private fun episodeLabel(ep: Episode) = if (ep.season > 0) "S${ep.season} E${ep.number} · ${ep.title}" else ep.title
+
+/** The bottom row, by kind of content. Nothing here depends on the width: every action is always present. */
+@Composable
+private fun playerActions(ui: PlayerUiState, controller: PlayerController, onSheet: (Sheet) -> Unit): List<PlayerAction> = buildList {
+    if (ui.isLive) {
+        if (ui.channels.size > 1) add(PlayerAction(Icons.AutoMirrored.Rounded.List, stringResource(R.string.channel_list)) { controller.setDrawer(true) })
+        if (ui.hasLastChannel) add(PlayerAction(Icons.Rounded.History, stringResource(R.string.last_channel), onClick = controller::lastChannel))
+    } else {
+        add(PlayerAction(Icons.Rounded.Speed, stringResource(R.string.speed_value, speedLabel(ui.speed))) { onSheet(Sheet.SPEED) })
+        // The whole series in order: also the way back to the previous episodes.
+        if (ui.episodeNav != null) add(PlayerAction(Icons.Rounded.VideoLibrary, stringResource(R.string.episodes), enabled = ui.episodes.size > 1) { onSheet(Sheet.EPISODES) })
+    }
+    add(PlayerAction(Icons.Rounded.Subtitles, stringResource(R.string.audio_and_subtitles)) { onSheet(Sheet.TEXT) })
+    add(PlayerAction(Icons.Rounded.MoreHoriz, stringResource(R.string.more)) { onSheet(Sheet.MENU) })
+    ui.episodeNav?.let { nav ->
+        add(PlayerAction(Icons.Rounded.SkipNext, stringResource(R.string.next_episode), enabled = nav.hasNext, accent = ui.nextOffer != null, onClick = controller::playNextEpisode))
+    }
+}
+
+/**
+ * Named actions under the seek bar. Narrow screens (phones in portrait): equal columns, icon above a short label
+ * on up to two lines, so five actions fit in 320 dp; wide screens: icon and label side by side, evenly spaced.
+ */
+@Composable
+private fun ActionRow(actions: List<PlayerAction>) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val wide = maxWidth >= 720.dp
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (wide) Arrangement.SpaceEvenly else Arrangement.Start,
+            verticalAlignment = Alignment.Top,
+        ) {
+            for (a in actions) {
+                val shape = RoundedCornerShape(12.dp)
+                val tint = if (a.accent) Palette.Accent else Color.White
+                val base = (if (wide) Modifier else Modifier.weight(1f))
+                    .alpha(if (a.enabled) 1f else 0.35f)
+                    .focusHighlight(shape, 1.05f)
+                    .clip(shape)
+                    .clickable(enabled = a.enabled, onClick = a.onClick)
+                if (wide) {
+                    Row(base.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(a.icon, null, tint = tint, modifier = Modifier.size(26.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(a.label, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
+                    }
+                } else {
+                    Column(base.padding(horizontal = 2.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(a.icon, null, tint = tint, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(a.label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Locked: the only thing a touch brings up. Same corner as the lock button. */
+@Composable
+private fun UnlockButton(onUnlock: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.7f))
+            .clickable(onClick = onUnlock)
+            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.tap_to_unlock), style = MaterialTheme.typography.labelLarge, color = Color.White)
+        Spacer(Modifier.width(10.dp))
+        Icon(Icons.Rounded.LockOpen, stringResource(R.string.unlock_controls), tint = Color.White, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** "Prossimo episodio" during the last part of an episode, with the controls closed: tap to go, ✕ to hide it. */
+@Composable
+private fun NextOfferButton(ep: Episode, onPlay: () -> Unit, onDismiss: () -> Unit, modifier: Modifier) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier.padding(end = 24.dp, bottom = 28.dp).clip(shape).background(Palette.Surface.copy(alpha = 0.94f)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.clip(shape).clickable(onClick = onPlay).padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.SkipNext, null, tint = Palette.Accent, modifier = Modifier.size(28.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.widthIn(max = 220.dp)) {
+                Text(stringResource(R.string.next_episode), style = MaterialTheme.typography.labelLarge, color = Palette.TextPrimary)
+                Text(episodeLabel(ep), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        RoundIconButton(Icons.Rounded.Close, stringResource(R.string.close), onDismiss, size = 40.dp, tint = Palette.TextSecondary)
+        Spacer(Modifier.width(4.dp))
     }
 }
 
@@ -750,7 +895,7 @@ private fun OptionsDialog(title: String, options: List<Pair<String, Boolean>>, o
                     ) {
                         RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = Palette.Accent))
                         Spacer(Modifier.width(8.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

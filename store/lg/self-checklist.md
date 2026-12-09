@@ -1,6 +1,6 @@
 # StePlayer — LG webOS TV Self-Checklist (v5.0, 2022-09-27)
 
-App ID `com.steplayer.app`, version 1.0.0, webOS TV 4.0 and later. Two packages: 1920×1080 (UHD models) and 1280×720 (FHD models). Copy each result into the official
+App ID `com.steplayer.app`, version 1.0.2, webOS TV 4.0 and later. Two packages: 1920×1080 (UHD models) and 1280×720 (FHD models). Copy each result into the official
 Excel template from the Seller Lounge.
 
 StePlayer is a neutral media player. It ships with no content and plays only the M3U list or personal server that the
@@ -22,7 +22,7 @@ Every item must end as Pass or N/A. Fill in "Fail" only if the TV test fails, an
 | 6 | Correct text | Pass | Emulated | Long titles end with an ellipsis. Long descriptions open in a scrollable dialog with a scroll bar. |
 | 7 | Mouse over / focus | Pass | Emulated | Idle, focused (orange ring and scale) and selected (filled) states are distinct. Pointer hover and remote focus use the same style. |
 | 8 | Flickering | Pass | TV | No flicker when opening or playing content. |
-| 9 | Full size | Pass | TV | 16:9 video fills the screen. "Aspect ratio" offers Fit / Fill / Zoom. |
+| 9 | Full size | Pass | TV | 16:9 video fills the screen. Player → "More" → "Aspect ratio" offers Fit / Fill / Zoom. |
 | 10 | UI button | Pass | Emulated | Every button works as described in the UX scenario. |
 | 11 | BACK button | Pass | Emulated | Optional on webOS. The on-screen back arrow (player, detail pages) does the same as the remote BACK key. |
 | 12 | EXIT button | N/A | — | No EXIT UI button. Refusing the terms ("I do not accept") leaves the app to the launcher. |
@@ -57,7 +57,7 @@ Every item must end as Pass or N/A. Fill in "Fail" only if the TV test fails, an
 | 41 | Change language | Pass | TV | The app follows the TV menu language: Italian when the TV is set to Italian, English for every other language. When the language changes while the app is running, the app restarts in the new language. |
 | 42 | Sound | N/A | — | No background music or sound effects (only the audio of the played video). |
 | 43 | Play contents | Pass | TV | The TV's media pipeline plays HLS (adaptive) and MP4 from the test list. Check at 512 kbps to 17.5 Mbps and on IPv6. |
-| 44 | Full / Original screen | Pass | TV | Player → "Aspect ratio": Fit (original ratio), Fill (full screen), Zoom. |
+| 44 | Full / Original screen | Pass | TV | Player → "More" → "Aspect ratio": Fit (original ratio), Fill (full screen), Zoom. |
 | 45 | Playback control | Pass | Emulated, TV | Play/pause, −10/+10 s, seek bar (arrows, or pointer click on the bar), ◀◀/▶▶ ±30 s, ■ closes the player. Pointer and keys behave the same. |
 | 46 | Replay | Pass | TV | After a film ends it can be played again from its page. |
 | 47 | Real time | Pass | TV | Live HLS channels of the test list. |

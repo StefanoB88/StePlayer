@@ -84,11 +84,15 @@ object CastSupport {
 
 /** The standard Cast icon; opens the device picker. Hidden when Cast isn't available. */
 @Composable
-fun CastButton(modifier: Modifier = Modifier) {
+fun CastButton(
+    modifier: Modifier = Modifier,
+    /** Drawn while Google Cast is not available (still starting, or no Play services): keeps the button's place. */
+    unavailable: @Composable () -> Unit = {},
+) {
     val context = LocalContext.current
     val castContext by CastSupport.ready.collectAsState()
     LaunchedEffect(Unit) { CastSupport.castContext(context) }
-    if (castContext == null) return
+    if (castContext == null) { unavailable(); return }
     AndroidView(
         modifier = modifier.size(44.dp),
         factory = { ctx ->

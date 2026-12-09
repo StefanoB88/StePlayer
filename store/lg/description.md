@@ -2,14 +2,20 @@
 
 Testi da incollare nel Seller Lounge, scheda delle informazioni sull'app. Ogni testo va nel campo della sua lingua.
 
-Regole di LG da rispettare (segnalazioni QA2026112427729 e QA2026112427731):
-- **Nessun nome di altre aziende o dei loro prodotti.** Questi testi non ne contengono: non aggiungerne.
-- **Ogni descrizione locale va scritta nella lingua del suo campo.** Il campo russo contiene solo russo, quello
-  italiano solo italiano.
-- **Inglese come lingua predefinita.** Nelle lingue per cui non c'è un testo qui sotto, lascia il campo vuoto: LG
-  mostra la descrizione predefinita in inglese. Non incollare l'inglese o l'italiano nel campo di un'altra lingua.
+Regole di LG da rispettare (segnalazioni QA2026112427729/731 e, di nuovo, QA2026120128219/221):
+- **Nessun nome di altre aziende o dei loro prodotti**, in nessun campo: descrizione, descrizione breve, titolo,
+  parole chiave. Questi testi non ne contengono: non aggiungerne. Per questo qui non ci sono nemmeno l'indirizzo del
+  sito e l'email (contengono il nome di chi li ospita): vanno solo nei campi appositi del Lounge (privacy policy,
+  contatto del venditore).
+- **Il Lounge ha due schede in inglese: "Default" e "English".** In tutte e due va incollato lo stesso testo inglese
+  qui sotto. La segnalazione QA2026120128219 cita proprio queste due schede: il testo vecchio era rimasto lì.
+- **Ogni descrizione locale va scritta nella lingua della sua scheda.** La scheda russa contiene solo russo, quella
+  italiana solo italiano. Vale per tutti i campi della scheda, non solo per la descrizione lunga.
+- **Nelle altre lingue non serve una scheda.** Se ne esistono con testo copiato dall'inglese o dall'italiano,
+  vanno eliminate: LG mostra la descrizione predefinita in inglese.
+- Dopo aver incollato, salva ogni scheda e riaprila per controllare che il testo nuovo sia rimasto.
 
-## English (default)
+## English (schede "Default" e "English")
 
 **Short description:**
 Media player for your own M3U playlists: live channels, movies and series with a TV guide.
@@ -30,7 +36,7 @@ MAIN FEATURES
 • Sleep timer, and fast channel switching with the channel and number keys
 • Full support for the pointer remote: point, click and scroll on every screen
 • Optional setup from your phone on the same home network
-• Interface in English and Italian
+• Interface in English and Italian: it follows the TV language and can be changed in Settings
 
 PRIVACY
 • No account and no registration
@@ -39,9 +45,6 @@ PRIVACY
 
 IMPORTANT NOTICE
 StePlayer is a neutral media player only: it does not provide, sell or include any audiovisual content, channel, playlist or subscription. Use it only with playlists and streams you have the right to play.
-
-Privacy policy and terms of use: https://stefanob88.github.io/steplayerwebsite/
-Contact: stehelp@gmail.com
 
 ## Italiano
 
@@ -64,7 +67,7 @@ FUNZIONI PRINCIPALI
 • Timer di spegnimento e cambio canale veloce con i tasti canale e i tasti numerici
 • Pieno supporto al telecomando con puntatore: punta, premi e scorri in ogni schermata
 • Configurazione facoltativa dal telefono, nella stessa rete di casa
-• Interfaccia in italiano e in inglese
+• Interfaccia in italiano e in inglese: segue la lingua del televisore e si può cambiare nelle Impostazioni
 
 PRIVACY
 • Nessun account e nessuna registrazione
@@ -73,9 +76,6 @@ PRIVACY
 
 AVVISO IMPORTANTE
 StePlayer è esclusivamente un lettore multimediale neutrale: non fornisce, non vende e non include alcun contenuto audiovisivo, canale, lista o abbonamento. Usalo solo con liste e flussi che hai il diritto di riprodurre.
-
-Informativa sulla privacy e termini d'uso: https://stefanob88.github.io/steplayerwebsite/
-Contatti: stehelp@gmail.com
 
 ## Русский
 
@@ -98,7 +98,7 @@ StePlayer — быстрый и аккуратный медиаплеер для
 • Таймер сна и быстрое переключение каналов кнопками каналов и цифровыми кнопками
 • Полная поддержка пульта с указателем: наведение, нажатие и прокрутка на каждом экране
 • Настройка с телефона в той же домашней сети (по желанию)
-• Интерфейс на английском и итальянском языках
+• Интерфейс на английском и итальянском языках: он следует языку телевизора, язык можно изменить в настройках
 
 КОНФИДЕНЦИАЛЬНОСТЬ
 • Без учётной записи и без регистрации
@@ -107,6 +107,3 @@ StePlayer — быстрый и аккуратный медиаплеер для
 
 ВАЖНОЕ УВЕДОМЛЕНИЕ
 StePlayer — это только нейтральный медиаплеер: он не предоставляет, не продаёт и не содержит никакого аудиовизуального контента, каналов, плейлистов или подписок. Используйте его только с плейлистами и потоками, которые вы вправе воспроизводить.
-
-Политика конфиденциальности и условия использования: https://stefanob88.github.io/steplayerwebsite/
-Контакты: stehelp@gmail.com

@@ -1,7 +1,11 @@
 # LG Seller Lounge — Comments for QA
 
-StePlayer is a neutral media player. It ships with no channels or content. The app follows the TV menu language:
-Italian when the TV is set to Italian, English for every other language. The labels below are the English ones.
+StePlayer is a neutral media player. It ships with no channels or content.
+
+Language: the app supports English and Italian. It follows the TV menu language: Italian when the TV is set to
+Italian, English for every other language. The language can also be chosen in the app at any time:
+Settings > Language > App language > "English" ("Impostazioni > Lingua > Lingua dell'app > English" when the
+interface is in Italian). The labels below are the English ones.
 To test:
 
 1. Launch the app, tick the confirmation and select "I understand and accept". "I do not accept" leaves the app.

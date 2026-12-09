@@ -54,6 +54,8 @@ import com.steplayer.shared.model.Movie
 import com.steplayer.shared.model.PlayableStream
 import com.steplayer.shared.model.Series
 import com.steplayer.shared.model.SourceType
+import com.steplayer.shared.playback.BackgroundPause
+import com.steplayer.shared.playback.EpisodeEnding
 import com.steplayer.shared.playback.AcquireResult
 import com.steplayer.shared.playback.ConnectionLease
 import com.steplayer.shared.playback.PlaybackError
@@ -131,6 +133,15 @@ data class PlayerUiState(
     val speed: Float = 1f,
     val nextEpisode: Episode? = null,
     val nextCountdown: Int? = null,
+    /**
+     * The episode after this one, offered with a small "Prossimo episodio" button during the last part of the
+     * episode ([EpisodeEnding]): nothing changes until the user taps it. [nextEpisode] is the prompt with the
+     * countdown, once the episode is really over.
+     */
+    val nextOffer: Episode? = null,
+    /** Playing an episode: the whole series in order, for the "Episodi" list of the player. */
+    val episodes: List<Episode> = emptyList(),
+    val currentEpisodeId: String? = null,
     /** Playing an episode: whether there is one before / after it (player buttons). null = not an episode. */
     val episodeNav: EpisodeNav? = null,
     val castDevice: String? = null,
@@ -221,6 +232,15 @@ class PlayerController(
     private var leaseToken: Any? = null
     private var released = false
     private var stoppedInBackground = false
+    /** Background with the stream kept loaded and paused: when it began (elapsedRealtime; 0 = not in that state). */
+    private var pausedInBackgroundAt = 0L
+    /** It was playing when the app went to the background: play again on return. */
+    private var resumeOnStart = false
+    /** The user had paused it before the app went to the background: a reopen after a long time stays paused. */
+    private var keepPausedOnReopen = false
+    /** Consumed by the next local start: load without playing. */
+    private var startPaused = false
+    private var backgroundJob: Job? = null
     private var resumePositionMs = 0L
     private var forcedHls = false
     /** Audio formats whose decoder failed on this device: hidden from the list, another track is used instead. */
@@ -259,6 +279,8 @@ class PlayerController(
     private var episode: Episode? = null
     private var series: Series? = null
     private var allEpisodes: List<Episode> = emptyList()
+    /** The "Prossimo episodio" button of the last minutes was closed with ✕ for the current episode. */
+    private var offerDismissed = false
 
     private fun buildExo(profile: BufferProfile): ExoPlayer {
         val renderers = SyncRenderersFactory(context, offsets)
@@ -334,6 +356,7 @@ class PlayerController(
     // ------------------------------------------------------------------ open
 
     fun open(req: PlayRequest) {
+        startPaused = false
         saveProgressNow()
         cancelPending()
         stopLocal()
@@ -356,6 +379,8 @@ class PlayerController(
         _ui.update {
             it.copy(
                 error = null, retryIn = null, busy = null, nextEpisode = null, nextCountdown = null, episodeNav = null,
+                nextOffer = null, episodes = if (req.kind == PlayKind.EPISODE) it.episodes else emptyList(),
+                currentEpisodeId = if (req.kind == PlayKind.EPISODE) req.itemId else null,
                 isLive = req.kind == PlayKind.LIVE, buffering = true, durationMs = 0,
             )
         }
@@ -434,12 +459,22 @@ class PlayerController(
         series = ser; episode = ep; movie = null; channel = null
         // Same series as before (previous / next episode): its episode list is already known.
         if (allEpisodes.firstOrNull()?.seriesId != ep.seriesId) allEpisodes = emptyList()
-        _ui.update { it.copy(title = ser?.name ?: req.title ?: ep.title, subtitle = episodeLabel(ep), artwork = ep.image ?: ser?.cover, isLive = false, episodeNav = episodeNav()) }
-        startStream(withContext(Dispatchers.Default) { core.streams.episode(ep) }, startPosition(req, ContentType.EPISODE, ep.id))
-        if (ser != null) scope.launch {
-            allEpisodes = runCatching { core.catalog.seriesDetail(ser).episodes }.getOrDefault(emptyList())
-            if (episode?.id == ep.id) _ui.update { it.copy(episodeNav = episodeNav()) }
+        offerDismissed = false
+        _ui.update {
+            it.copy(
+                title = ser?.name ?: req.title ?: ep.title, subtitle = episodeLabel(ep), artwork = ep.image ?: ser?.cover, isLive = false,
+                episodeNav = episodeNav(), episodes = allEpisodes, currentEpisodeId = ep.id,
+            )
         }
+        // Before the stream, not after: «Episodi» and «Prossimo episodio» are ready while the video is still opening.
+        if (ser != null) scope.launch {
+            val all = runCatching { core.catalog.seriesDetail(ser).episodes }.getOrDefault(emptyList())
+            if (episode?.id == ep.id) {
+                allEpisodes = all
+                _ui.update { it.copy(episodeNav = episodeNav(), episodes = allEpisodes) }
+            }
+        }
+        startStream(withContext(Dispatchers.Default) { core.streams.episode(ep) }, startPosition(req, ContentType.EPISODE, ep.id))
     }
 
     private suspend fun openCatchup(req: PlayRequest) {
@@ -575,7 +610,9 @@ class PlayerController(
         exo.setMediaSource(mediaSource(s, _ui.value.title, _ui.value.artwork), startMs.coerceAtLeast(0))
         exo.playbackParameters = exo.playbackParameters.withSpeed(if (s.isLive) 1f else _ui.value.speed)
         exo.prepare()
-        exo.playWhenReady = true
+        // Reopened after a long time in the background while the user had it paused: loaded, still paused.
+        exo.playWhenReady = !startPaused
+        startPaused = false
     }
 
     private fun mimeFor(s: PlayableStream): String? = when {
@@ -688,6 +725,8 @@ class PlayerController(
             stopLocal()
             releaseLease()
             resumePositionMs = position
+            // Paused in the background: no recovery now (it would start playing unseen); coming back reopens it.
+            if (!foreground && pausedInBackgroundAt != 0L) { closeInBackground(keepPosition = true); return }
             // Some M3U entries are HLS without a .m3u8 extension: retry once forcing HLS.
             if (!forcedHls && mimeFor(s) == null && hasCause<UnrecognizedInputFormatException>(error)) {
                 forcedHls = true
@@ -776,6 +815,12 @@ class PlayerController(
     /** Schedules at most one retry with a visible countdown, or shows the final error. */
     private fun handleFailure(err: PlaybackError) {
         retryJob?.cancel()
+        if (!foreground && pausedInBackgroundAt != 0L) {
+            // The paused stream failed while the app is in the background (connection closed by the server):
+            // nothing is retried, and nothing starts playing, behind the user's back. Coming back reopens it.
+            closeInBackground(keepPosition = true)
+            return
+        }
         val wait = retryPolicy.nextDelayMs(err)
         val s = stream
         if (wait == null || s == null) { showFinalError(err); return }
@@ -818,7 +863,7 @@ class PlayerController(
         // The server closed the stream: give the connection back.
         releaseLease()
         val next = nextEpisode() ?: return
-        _ui.update { it.copy(nextEpisode = next) }
+        _ui.update { it.copy(nextEpisode = next, nextOffer = null) }
         countdownJob?.cancel()
         countdownJob = scope.launch {
             for (i in 8 downTo 1) {
@@ -863,9 +908,37 @@ class PlayerController(
         _ui.update { it.copy(nextEpisode = null, nextCountdown = null) }
     }
 
+    /** "Episodi" list of the player: the chosen episode resumes where it was left (current progress saved). */
+    fun playEpisode(id: String) {
+        if (id == episode?.id) return
+        val target = allEpisodes.firstOrNull { it.id == id } ?: return
+        countdownJob?.cancel()
+        val req = request ?: return
+        open(req.copy(itemId = target.id, startMs = -1, title = null, subtitle = null, extension = null))
+    }
+
+    /** ✕ on the "Prossimo episodio" button of the last minutes: gone for this episode (the end still asks). */
+    fun dismissNextOffer() {
+        offerDismissed = true
+        _ui.update { it.copy(nextOffer = null) }
+    }
+
+    /**
+     * The last part of an episode that has a following one: offer it (see [EpisodeEnding]). Checked with the
+     * position, twice a second; the state changes only when the offer appears or goes away.
+     */
+    private fun updateNextOffer(positionMs: Long, durationMs: Long) {
+        val ui = _ui.value
+        val offer = if (episode != null && !offerDismissed && !casting && ui.nextEpisode == null && !ui.blocking &&
+            EpisodeEnding.offersNext(positionMs, durationMs)
+        ) nextEpisode() else null
+        if (offer?.id != ui.nextOffer?.id) _ui.update { it.copy(nextOffer = offer) }
+    }
+
     // ------------------------------------------------------------------ controls
 
     fun togglePlay() {
+        startPaused = false
         val p = player
         if (p.playbackState == Player.STATE_ENDED || (p.playbackState == Player.STATE_IDLE && !casting)) {
             stream?.let { s -> launchStart(s, 0) }
@@ -1197,6 +1270,7 @@ class PlayerController(
                 _position.value = PlaybackPosition(p.currentPosition.coerceAtLeast(0), p.bufferedPosition.coerceAtLeast(0))
                 val d = p.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0)
                 if (d != null && d != _ui.value.durationMs) _ui.update { it.copy(durationMs = d) }
+                updateNextOffer(_position.value.positionMs, d ?: 0)
             }
             delay(500)
         }
@@ -1516,28 +1590,79 @@ class PlayerController(
 
     // ------------------------------------------------------------------ lifecycle
 
-    /** Activity stopped (background, screen off, PiP closed): close the stream unless casting. */
-    fun onStop() {
+    /**
+     * Activity stopped (background, screen off). The stream stays loaded and is only paused, so coming back continues
+     * from the same frame with no reload ([BackgroundPause]); it is closed, as it always was, when the player is
+     * being left ([leaving]), when nothing is playing yet (still opening, error, retry) or after the time
+     * [BackgroundPause] allows, so a provider connection is not held for hours. Casting goes on as it is.
+     */
+    fun onStop(leaving: Boolean = false) {
         foreground = false
         if (released) return
         saveProgressNow()
         if (casting) return
+        val s = stream
+        val state = exo.playbackState
+        val loaded = s != null && exo.currentMediaItem != null && !_ui.value.blocking &&
+            (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+        if (leaving || !loaded || s == null) { keepPausedOnReopen = false; closeInBackground(); return }
+        if (pausedInBackgroundAt != 0L) return // already paused by an earlier stop
+        resumeOnStart = exo.playWhenReady
+        keepPausedOnReopen = !resumeOnStart
+        exo.pause()
+        if (!s.isLive) resumePositionMs = exo.currentPosition.coerceAtLeast(0)
+        pausedInBackgroundAt = android.os.SystemClock.elapsedRealtime()
+        backgroundJob?.cancel()
+        backgroundJob = scope.launch {
+            delay(BackgroundPause.keepLoadedMs(s.isLive))
+            if (!foreground && !released && pausedInBackgroundAt != 0L) closeInBackground()
+        }
+    }
+
+    /** Away for good (or for too long): save the position, close the stream, give the connection back. */
+    private fun closeInBackground(keepPosition: Boolean = false) {
+        backgroundJob?.cancel()
+        backgroundJob = null
+        pausedInBackgroundAt = 0L
         // Only while a stream is loaded: after an error the player is empty and would report 0,
         // and coming back would restart the film from the beginning.
-        stream?.let { if (!it.isLive && exo.currentMediaItem != null) resumePositionMs = exo.currentPosition.coerceAtLeast(0) }
+        if (!keepPosition) stream?.let { if (!it.isLive && exo.currentMediaItem != null) resumePositionMs = exo.currentPosition.coerceAtLeast(0) }
         cancelPending()
         stopLocal()
         releaseLease()
         stoppedInBackground = stream != null
     }
 
-    /** Back in foreground after [onStop]: reopen the same stream (VOD resumes where it was). */
+    /**
+     * Back in foreground after [onStop]: a stream that was only paused plays again from where it is (when it was
+     * playing: a film paused by the user stays paused); one that was closed is reopened (VOD at its position).
+     */
     fun onStart() {
         foreground = true
-        if (!stoppedInBackground || released) return
+        backgroundJob?.cancel()
+        backgroundJob = null
+        if (released) return
+        val pausedAt = pausedInBackgroundAt
+        pausedInBackgroundAt = 0L
+        if (pausedAt != 0L && !stoppedInBackground) {
+            val s = stream
+            val away = android.os.SystemClock.elapsedRealtime() - pausedAt
+            // The timer could not run (process frozen in the background): too long away, reopen as below.
+            if (s != null && !BackgroundPause.resumesInPlace(s.isLive, away)) closeInBackground()
+            else {
+                if (resumeOnStart && _ui.value.error == null) exo.play()
+                resumeOnStart = false
+                keepPausedOnReopen = false
+                return
+            }
+        }
+        if (!stoppedInBackground) return
         stoppedInBackground = false
         val s = stream ?: return
         if (_ui.value.error != null || _ui.value.busy != null) return
+        // A film the user had paused before leaving is reopened paused (it does not start by itself).
+        startPaused = keepPausedOnReopen && !s.isLive
+        keepPausedOnReopen = false
         launchStart(s, if (s.isLive) 0 else resumePositionMs)
     }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,21 +36,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,12 +75,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -116,6 +117,7 @@ import com.steplayer.app.ui.theme.LocalIsTv
 import com.steplayer.app.ui.theme.Palette
 import com.steplayer.app.util.Format
 import com.steplayer.desktop.WindowControl
+import com.steplayer.shared.model.Episode
 import com.steplayer.shared.playback.AcquireResult
 import com.steplayer.shared.playback.PlaybackError
 import com.steplayer.shared.playback.SessionState
@@ -130,7 +132,7 @@ import kotlinx.coroutines.delay
 private val TopScrim = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent))
 private val BottomScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))
 
-internal enum class Sheet { AUDIO, TEXT, TEXT_TRACK, SUB_SIZE, SUB_COLOR, SUB_BG, ASPECT, SPEED, MENU, SLEEP, AUDIO_SYNC, SUB_SYNC }
+internal enum class Sheet { AUDIO, TEXT, TEXT_TRACK, SUB_SIZE, SUB_COLOR, SUB_BG, ASPECT, SPEED, EPISODES, MENU, SLEEP, AUDIO_SYNC, SUB_SYNC }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -146,7 +148,10 @@ internal fun PlayerView(
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     // Subtitles menu: the entry last opened, focused again when its sub-page closes back to the menu.
     var textMenuIndex by remember { mutableStateOf(0) }
-    LaunchedEffect(sheet == null) { if (sheet == null) textMenuIndex = 0 }
+    // Audio and picture format are entries of a menu («Audio e sottotitoli», «Altro»): closing them goes back there.
+    // The A key opens the audio list on its own, and then it just closes.
+    var parentSheet by remember { mutableStateOf<Sheet?>(null) }
+    LaunchedEffect(sheet == null) { if (sheet == null) { textMenuIndex = 0; parentSheet = null } }
     // Spinner only for loads longer than ~300 ms: quick zaps/seeks don't flash it.
     val loading = rememberDelayedTrue(ui.buffering && !ui.blocking)
     // One clock for every EPG progress bar of the player (redraw only, no recomposition).
@@ -230,7 +235,8 @@ internal fun PlayerView(
 
         VolumeFlash(controller, ui, Modifier.align(Alignment.CenterEnd))
         run {
-            AnimatedVisibility(ui.controlsVisible && !ui.blocking, enter = fadeIn(tween(180)), exit = fadeOut(tween(220))) {
+            // Not under the end-of-episode prompt: it sits on the row of actions (and the episode is over).
+            AnimatedVisibility(ui.controlsVisible && !ui.blocking && ui.nextEpisode == null, enter = fadeIn(tween(180)), exit = fadeOut(tween(220))) {
                 Controls(ui, loading, now, controller, isTv, onBack, onSheet = { sheet = it; controller.userInteraction() })
             }
             AnimatedVisibility(
@@ -252,7 +258,7 @@ internal fun PlayerView(
                 stringResource(R.string.audio),
                 ui.audioTracks.map { it.label to it.selected },
                 onSelect = { i -> controller.selectTrack(C.TRACK_TYPE_AUDIO, ui.audioTracks[i]) },
-                onDismiss = { sheet = null },
+                onDismiss = { sheet = parentSheet },
             )
             Sheet.TEXT -> {
                 // Always reachable while watching: track, style (applied live, saved as the default) and delay.
@@ -265,7 +271,10 @@ internal fun PlayerView(
                     SubtitleBackground.SEMI_TRANSPARENT to stringResource(R.string.sub_bg_semi),
                     SubtitleBackground.OPAQUE to stringResource(R.string.sub_bg_opaque),
                 )
+                val audio = ui.audioTracks.firstOrNull { it.selected }?.label
                 val entries = buildList {
+                    // One entry point for both: the audio track first (only when there is a choice).
+                    if (ui.audioTracks.size > 1) add("${stringResource(R.string.audio)}: ${audio ?: "—"}" to Sheet.AUDIO)
                     if (ui.textTracks.isNotEmpty()) add("${stringResource(R.string.sub_track)}: $current" to Sheet.TEXT_TRACK)
                     else add(stringResource(R.string.subtitles_none_available) to null)
                     add("${stringResource(R.string.sub_size)}: ${(style.scale * 100).toInt()}%" to Sheet.SUB_SIZE)
@@ -274,9 +283,9 @@ internal fun PlayerView(
                     if (ui.textTracks.isNotEmpty()) add(stringResource(R.string.subtitle_sync) to Sheet.SUB_SYNC)
                 }
                 MenuDialog(
-                    stringResource(R.string.subtitles),
+                    stringResource(R.string.audio_and_subtitles),
                     entries.map { it.first },
-                    onSelect = { i -> textMenuIndex = i; sheet = entries[i].second ?: Sheet.TEXT },
+                    onSelect = { i -> textMenuIndex = i; parentSheet = Sheet.TEXT; sheet = entries[i].second ?: Sheet.TEXT },
                     onDismiss = { sheet = null },
                     initialIndex = textMenuIndex,
                 )
@@ -323,10 +332,11 @@ internal fun PlayerView(
                 stringResource(R.string.aspect),
                 listOf(R.string.aspect_fit, R.string.aspect_fill, R.string.aspect_zoom).mapIndexed { i, r -> stringResource(r) to (ui.aspectMode == i) },
                 onSelect = controller::setAspect,
-                onDismiss = { sheet = null },
+                onDismiss = { sheet = parentSheet },
             )
             Sheet.MENU -> {
                 val entries = buildList {
+                    add(stringResource(R.string.aspect) to Sheet.ASPECT)
                     add(stringResource(R.string.sleep_timer) to Sheet.SLEEP)
                     add(stringResource(R.string.audio_sync) to Sheet.AUDIO_SYNC)
                     if (ui.textTracks.isNotEmpty()) add(stringResource(R.string.subtitle_sync) to Sheet.SUB_SYNC)
@@ -335,12 +345,12 @@ internal fun PlayerView(
                 }
                 val stats = stringResource(R.string.stats)
                 MenuDialog(
-                    stringResource(R.string.player_menu),
+                    stringResource(R.string.more),
                     entries.map { (label, _) -> if (label == stats) "$label: ${if (ui.statsVisible) "ON" else "OFF"}" else label },
                     onSelect = { i ->
                         val (label, next) = entries[i]
                         when {
-                            next != null -> sheet = next
+                            next != null -> { if (next == Sheet.ASPECT) parentSheet = Sheet.MENU; sheet = next }
                             label == stats -> { controller.toggleStats(); sheet = null }
                             else -> { sheet = null; onDiagnose() }
                         }
@@ -367,6 +377,12 @@ internal fun PlayerView(
             )
             Sheet.SUB_SYNC -> DelayDialog(
                 stringResource(R.string.subtitle_sync), ui.subtitleDelayMs, step = 100, onChange = controller::setSubtitleDelay, onDismiss = { sheet = null },
+            )
+            Sheet.EPISODES -> OptionsDialog(
+                stringResource(R.string.episodes),
+                ui.episodes.map { episodeLabel(it) to (it.id == ui.currentEpisodeId) },
+                onSelect = { i -> controller.playEpisode(ui.episodes[i].id) },
+                onDismiss = { sheet = null },
             )
             Sheet.SPEED -> {
                 val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
@@ -407,18 +423,8 @@ private fun Controls(
                 val sub = if (ui.isLive) ui.now?.title else ui.subtitle
                 if (!sub.isNullOrBlank()) Text(sub, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (ui.isLive && ui.hasLastChannel) {
-                RoundIconButton(Icons.Rounded.History, stringResource(R.string.last_channel), controller::lastChannel, tint = Color.White)
-            }
-            if (ui.isLive && ui.channels.size > 1) {
-                RoundIconButton(Icons.AutoMirrored.Rounded.List, stringResource(R.string.channel_list), { controller.setDrawer(true) }, tint = Color.White)
-            }
-            if (ui.audioTracks.size > 1) RoundIconButton(Icons.Rounded.Audiotrack, stringResource(R.string.audio), { onSheet(Sheet.AUDIO) }, tint = Color.White)
-            // Always visible: style and track choice even when the stream has no subtitles yet (or tracks load late).
-            RoundIconButton(Icons.Rounded.ClosedCaption, stringResource(R.string.subtitles), { onSheet(Sheet.TEXT) }, tint = Color.White)
-            RoundIconButton(Icons.Rounded.AspectRatio, stringResource(R.string.aspect), { onSheet(Sheet.ASPECT) }, tint = Color.White)
-            RoundIconButton(Icons.Rounded.Tune, stringResource(R.string.player_menu), { onSheet(Sheet.MENU) }, tint = Color.White)
-            if (!ui.isLive) RoundIconButton(Icons.Rounded.Speed, stringResource(R.string.speed), { onSheet(Sheet.SPEED) }, tint = Color.White)
+            // Top right: only what belongs to the screen and the sound. Everything about the content is in the row
+            // of named actions under the seek bar, always complete.
             VolumeControl(ui, controller)
             RoundIconButton(
                 if (WindowControl.fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -433,10 +439,6 @@ private fun Controls(
             horizontalArrangement = Arrangement.spacedBy(28.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Episodes: previous / next episode on the outside of ∓10 s (dimmed and skipped by the D-pad when there is none).
-            ui.episodeNav?.let { nav ->
-                RoundIconButton(Icons.Rounded.SkipPrevious, stringResource(R.string.previous_episode_button), controller::playPreviousEpisode, size = 56.dp, tint = Color.White, enabled = nav.hasPrevious)
-            }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Replay10, stringResource(R.string.rewind_10), { controller.seekBy(-10_000); controller.showControls() }, size = 56.dp, tint = Color.White)
             // One focus target for both states: on TV the focus used to vanish when the spinner
             // was swapped for the play/pause button (or back) while the controls were open.
@@ -457,16 +459,78 @@ private fun Controls(
                 }
             }
             if (ui.canSeek) RoundIconButton(Icons.Rounded.Forward10, stringResource(R.string.forward_10), { controller.seekBy(10_000); controller.showControls() }, size = 56.dp, tint = Color.White)
-            ui.episodeNav?.let { nav ->
-                RoundIconButton(Icons.Rounded.SkipNext, stringResource(R.string.next_episode_button), controller::playNextEpisode, size = 56.dp, tint = Color.White, enabled = nav.hasNext)
-            }
         }
 
-        // Bottom: seek bar (VOD) or EPG info (live)
+        // Bottom: seek bar (VOD) or EPG info (live), then the named actions
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomScrim).padding(horizontal = 24.dp, vertical = 18.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomScrim).padding(horizontal = 24.dp).padding(top = 18.dp, bottom = 10.dp),
         ) {
             if (ui.isLive) LiveInfo(ui, now) else SeekBar(ui, controller)
+            Spacer(Modifier.height(6.dp))
+            ActionRow(playerActions(ui, controller, onSheet))
+        }
+    }
+}
+
+private class PlayerAction(val icon: ImageVector, val label: String, val enabled: Boolean = true, val onClick: () -> Unit)
+
+/** "1x", "1.5x", "0.75x". */
+private fun speedLabel(speed: Float): String = (if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "x"
+
+private fun episodeLabel(ep: Episode) = if (ep.season > 0) "S${ep.season} E${ep.number} · ${ep.title}" else ep.title
+
+/** The bottom row, by kind of content (same order on every platform). Nothing depends on the width. */
+@Composable
+private fun playerActions(ui: PlayerUiState, controller: PlayerController, onSheet: (Sheet) -> Unit): List<PlayerAction> = buildList {
+    if (ui.isLive) {
+        if (ui.channels.size > 1) add(PlayerAction(Icons.AutoMirrored.Rounded.List, stringResource(R.string.channel_list)) { controller.setDrawer(true) })
+        if (ui.hasLastChannel) add(PlayerAction(Icons.Rounded.History, stringResource(R.string.last_channel), onClick = controller::lastChannel))
+    } else {
+        add(PlayerAction(Icons.Rounded.Speed, stringResource(R.string.speed_value, speedLabel(ui.speed))) { onSheet(Sheet.SPEED) })
+        // The whole series in order: also the way back to the previous episodes.
+        if (ui.episodeNav != null) add(PlayerAction(Icons.Rounded.VideoLibrary, stringResource(R.string.episodes), enabled = ui.episodes.size > 1) { onSheet(Sheet.EPISODES) })
+    }
+    add(PlayerAction(Icons.Rounded.Subtitles, stringResource(R.string.audio_and_subtitles)) { onSheet(Sheet.TEXT) })
+    add(PlayerAction(Icons.Rounded.MoreHoriz, stringResource(R.string.more)) { onSheet(Sheet.MENU) })
+    ui.episodeNav?.let { nav ->
+        add(PlayerAction(Icons.Rounded.SkipNext, stringResource(R.string.next_episode), enabled = nav.hasNext, onClick = controller::playNextEpisode))
+    }
+}
+
+/**
+ * Named actions under the seek bar: icon and label side by side, evenly spaced; in a narrow window equal columns
+ * with the icon above the label, so that every action stays visible.
+ */
+@Composable
+private fun ActionRow(actions: List<PlayerAction>) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val wide = maxWidth >= 720.dp
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (wide) Arrangement.SpaceEvenly else Arrangement.Start,
+            verticalAlignment = Alignment.Top,
+        ) {
+            for (a in actions) {
+                val shape = RoundedCornerShape(12.dp)
+                val base = (if (wide) Modifier else Modifier.weight(1f))
+                    .alpha(if (a.enabled) 1f else 0.35f)
+                    .focusHighlight(shape, 1.05f)
+                    .clip(shape)
+                    .clickable(enabled = a.enabled, onClick = a.onClick)
+                if (wide) {
+                    Row(base.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(a.icon, null, tint = Color.White, modifier = Modifier.size(26.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(a.label, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1)
+                    }
+                } else {
+                    Column(base.padding(horizontal = 2.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(a.icon, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(a.label, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }
@@ -721,7 +785,7 @@ private fun OptionsDialog(title: String, options: List<Pair<String, Boolean>>, o
                     ) {
                         RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = Palette.Accent))
                         Spacer(Modifier.width(8.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

@@ -25,7 +25,7 @@ const ICONS = [
   'audiotrack', 'closed_caption', 'aspect_ratio', 'tune', 'speed', 'calendar_view_week', 'swap_horiz', 'close',
   'wifi_off', 'skip_next', 'replay', 'add', 'remove', 'check', 'radio_button_checked', 'radio_button_unchecked',
   'edit', 'delete', 'visibility', 'visibility_off', 'error_outline', 'bedtime', 'video_library', 'tv',
-  'lock', 'expand_more', 'chevron_right', 'keyboard', 'check_circle', 'cloud_sync', 'notes',
+  'lock', 'expand_more', 'chevron_right', 'keyboard', 'check_circle', 'cloud_sync', 'notes', 'subtitles', 'more_horiz',
 ];
 
 function generateIcons() {
@@ -57,6 +57,12 @@ function copyStatic() {
   }
 }
 
+/** The version the store shows for this package: appinfo.json on LG, config.xml on Samsung (Settings > Information). */
+function appVersion() {
+  if (webos) return JSON.parse(readFileSync(join(root, 'webos/appinfo.json'), 'utf8')).version;
+  return /<widget[^>]*\sversion="([^"]+)"/.exec(readFileSync(join(root, 'static/config.xml'), 'utf8'))[1];
+}
+
 generateIcons();
 rmSync(out, { recursive: true, force: true });
 copyStatic();
@@ -70,7 +76,7 @@ const options = {
   minify: !dev,
   sourcemap: dev ? 'inline' : false,
   legalComments: 'none',
-  define: { __DEV__: JSON.stringify(dev) },
+  define: { __DEV__: JSON.stringify(dev), __APP_VERSION__: JSON.stringify(appVersion()) },
   logLevel: 'info',
 };
 

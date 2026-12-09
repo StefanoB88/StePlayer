@@ -113,6 +113,9 @@ data class PlayerUiState(
     val nextEpisode: Episode? = null,
     val nextCountdown: Int? = null,
     val episodeNav: EpisodeNav? = null,
+    /** The series in order, for the player's «Episodi» list (empty until loaded), and the one playing. */
+    val episodes: List<Episode> = emptyList(),
+    val currentEpisodeId: String? = null,
     val controlsVisible: Boolean = false,
     val drawerOpen: Boolean = false,
     val zapBanner: Boolean = false,
@@ -326,7 +329,7 @@ class PlayerController(
         _position.value = PlaybackPosition()
         _ui.update {
             it.copy(
-                error = null, retryIn = null, busy = null, nextEpisode = null, nextCountdown = null, episodeNav = null,
+                error = null, retryIn = null, busy = null, nextEpisode = null, nextCountdown = null, episodeNav = null, episodes = emptyList(), currentEpisodeId = null,
                 isLive = req.kind == PlayKind.LIVE, buffering = true, durationMs = 0,
             )
         }
@@ -402,12 +405,16 @@ class PlayerController(
             ?: Episode(req.sourceId, seriesId, req.itemId, 0, 0, req.subtitle ?: req.title ?: "", null, null, null, req.extension)
         series = ser; episode = ep; movie = null; channel = null
         if (allEpisodes.firstOrNull()?.seriesId != ep.seriesId) allEpisodes = emptyList()
-        _ui.update { it.copy(title = ser?.name ?: req.title ?: ep.title, subtitle = episodeLabel(ep), artwork = ep.image ?: ser?.cover, isLive = false, episodeNav = episodeNav()) }
-        startStream(withContext(Dispatchers.Default) { core.streams.episode(ep) }, startPosition(req, ContentType.EPISODE, ep.id))
+        _ui.update { it.copy(title = ser?.name ?: req.title ?: ep.title, subtitle = episodeLabel(ep), artwork = ep.image ?: ser?.cover, isLive = false, episodeNav = episodeNav(), episodes = allEpisodes, currentEpisodeId = ep.id) }
+        // Before the stream, not after: «Episodi» and «Prossimo episodio» are ready while the video is still opening.
         if (ser != null) scope.launch {
-            allEpisodes = runCatching { core.catalog.seriesDetail(ser).episodes }.getOrDefault(emptyList())
-            if (episode?.id == ep.id) _ui.update { it.copy(episodeNav = episodeNav()) }
+            val all = runCatching { core.catalog.seriesDetail(ser).episodes }.getOrDefault(emptyList())
+            if (episode?.id == ep.id) {
+                allEpisodes = all
+                _ui.update { it.copy(episodeNav = episodeNav(), episodes = allEpisodes) }
+            }
         }
+        startStream(withContext(Dispatchers.Default) { core.streams.episode(ep) }, startPosition(req, ContentType.EPISODE, ep.id))
     }
 
     private suspend fun openCatchup(req: PlayRequest) {
@@ -723,6 +730,15 @@ class PlayerController(
         val next = _ui.value.nextEpisode ?: nextEpisode() ?: return
         val req = request ?: return
         open(req.copy(itemId = next.id, startMs = 0, title = null, subtitle = null, extension = null))
+    }
+
+    /** «Episodi» list of the player: any episode of the series, resumed where it was left. */
+    fun playEpisode(id: String) {
+        if (id == episode?.id) return
+        val target = allEpisodes.firstOrNull { it.id == id } ?: return
+        countdownJob?.cancel()
+        val req = request ?: return
+        open(req.copy(itemId = target.id, startMs = -1, title = null, subtitle = null, extension = null))
     }
 
     fun cancelNextEpisode() {

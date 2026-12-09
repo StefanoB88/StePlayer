@@ -377,7 +377,7 @@ class PlayerActivity : FragmentActivity() {
         // right now. onStop/onDestroy of a finishing activity only run once the screen below is idle
         // (seconds later, or up to 10 s), which kept the provider connection open meanwhile and let the
         // detail screen read the old resume position. Non-blocking: ExoPlayer is released in onDestroy.
-        if (isFinishing && ::controller.isInitialized) controller.onStop()
+        if (isFinishing && ::controller.isInitialized) controller.onStop(leaving = true)
     }
 
     override fun onResume() {
@@ -406,8 +406,9 @@ class PlayerActivity : FragmentActivity() {
             controller.release()
             finish()
         } else {
-            // Background / screen off: never keep a provider connection open (unless casting).
-            controller.onStop()
+            // Background / screen off: playback is paused and the stream kept for a while, so coming back does not
+            // reload it (PlayerController.onStop); a player that is being left is closed right away.
+            controller.onStop(leaving = isFinishing)
         }
     }
 

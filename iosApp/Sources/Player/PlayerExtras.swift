@@ -4,6 +4,8 @@ import Shared
 /// Android player dialogs (`Sheet` enum in PlayerUi.kt).
 enum PlayerSheet: Equatable {
     case audio, text, textTrack, subSize, subColor, subBackground, aspect, speed, menu, sleep, audioSync, subSync
+    /// iPhone / iPad: the series' episode list.
+    case episodes
 }
 
 /// Sleep timer choices shared by the iOS dialog and the tvOS transport-bar menu.

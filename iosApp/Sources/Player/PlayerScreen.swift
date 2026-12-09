@@ -113,9 +113,22 @@ private struct IOSPlayerContent: View {
     /// Double tap on the video: the current run of ±10 s taps (shown by `SeekBurstIndicator`).
     @State private var seekBurst: SeekBurst?
     @State private var thumbnails = ScrubThumbnails()
+    /// Touch lock (the padlock at the top right): the controls are hidden and taps, double taps and swipes do
+    /// nothing; a tap only shows the unlock button for a few seconds. Playback goes on. It ends with the player.
+    @State private var locked = false
+    /// When the unlock button was last asked for (the lock itself, or a tap while locked); nil = not shown.
+    @State private var unlockShownAt: Date?
+    /// The "Prossimo episodio" offer near the end was closed with its ✕: not shown again for this episode (its id).
+    @State private var nextOfferHiddenFor: String?
+    /// Height of the bottom controls (seek bar or live info, and the actions): the offer sits right above them.
+    @State private var bottomHeight: CGFloat = 0
+    /// Why an action that is always in its place can't be used now (Picture in Picture, speed), shown for 4 s.
+    @State private var hint: String?
 
     private var blocking: Bool { vm.failure != nil || vm.retryCountdown != nil || vm.busy != nil }
     private var avEngine: AVPlayerEngine? { vm.engine as? AVPlayerEngine }
+    /// Not under the prompt at the end of an episode ("Prossimo episodio tra N s"): it sat on the row of actions.
+    private var controlsShown: Bool { controlsVisible && !blocking && !locked && vm.nextEpisodeCountdown == nil }
 
     var body: some View {
         ZStack {
@@ -126,12 +139,13 @@ private struct IOSPlayerContent: View {
             }
             // Gesture surface: tap toggles controls (or closes the drawer), vertical swipe zaps on live, double tap
             // left/right seeks ∓10 s where seeking is possible (elsewhere the single tap stays immediate).
+            // Locked: a tap shows the unlock button, nothing else.
             GeometryReader { geo in
                 Color.clear
                     .contentShape(Rectangle())
-                    .gesture(videoTapGesture(width: geo.size.width))
+                    .gesture(locked ? AnyGesture(TapGesture().onEnded { unlockShownAt = Date() }) : videoTapGesture(width: geo.size.width))
                     .gesture(DragGesture(minimumDistance: 30).onEnded { value in
-                        guard vm.isLive, abs(value.translation.height) > abs(value.translation.width), abs(value.translation.height) > 80 else { return }
+                        guard !locked, vm.isLive, abs(value.translation.height) > abs(value.translation.width), abs(value.translation.height) > 80 else { return }
                         vm.zap(value.translation.height < 0 ? 1 : -1)
                     })
             }
@@ -146,7 +160,7 @@ private struct IOSPlayerContent: View {
                 }
 
             // Loading: only the spinner. With controls visible the spinner takes the play button's place.
-            if vm.spinnerVisible && !blocking && !controlsVisible {
+            if vm.spinnerVisible && !blocking && !controlsShown {
                 ProgressView().controlSize(.large).tint(Theme.primary).scaleEffect(1.2)
                     .allowsHitTesting(false)
             }
@@ -172,6 +186,13 @@ private struct IOSPlayerContent: View {
                             if vm.delayNotice == notice { vm.delayNotice = nil }
                         }
                 }
+                if let text = hint {
+                    PlayerNotice(text: text)
+                        .task(id: text) {
+                            try? await Task.sleep(for: .seconds(4))
+                            if hint == text { hint = nil }
+                        }
+                }
             }
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(.top, 84)
@@ -181,14 +202,32 @@ private struct IOSPlayerContent: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
 
-            if controlsVisible && !blocking {
+            if controlsShown {
                 controls.transition(.opacity)
             }
 
             if vm.isLive && vm.miniGuideVisible && !controlsVisible && !drawerOpen {
                 ZapBanner(vm: vm)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(!locked)
                     .transition(.opacity)
+            }
+
+            // Last part of an episode: "Prossimo episodio" at the bottom right, with the controls hidden too (above
+            // the seek bar when they are shown). Only an offer: the countdown prompt comes when the episode ends.
+            if showsNextOffer, let next = vm.nextEpisode {
+                GeometryReader { geo in
+                    NextEpisodeOffer(episode: next, onPlay: { vm.playNextEpisode() }, onHide: { nextOfferHiddenFor = vm.currentEpisodeId })
+                        .frame(maxWidth: nextOfferMaxWidth(in: geo.size), alignment: .trailing)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(.trailing, 24)
+                        .padding(.bottom, controlsShown ? bottomHeight + 6 : 24)
+                }
+                .transition(.opacity)
+            }
+
+            if locked, unlockShownAt != nil {
+                unlockButton.transition(.opacity)
             }
 
             if drawerOpen {
@@ -220,6 +259,15 @@ private struct IOSPlayerContent: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: controlsVisible)
+        .animation(.easeOut(duration: 0.2), value: locked)
+        .animation(.easeOut(duration: 0.2), value: unlockShownAt != nil)
+        .animation(.easeOut(duration: 0.25), value: showsNextOffer)
+        .task(id: unlockShownAt) {
+            // The unlock button goes away again 3 s after the last tap.
+            guard let at = unlockShownAt else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if unlockShownAt == at { unlockShownAt = nil }
+        }
         // The frame reader opens with the film (not with the controls), so the first drag already has frames.
         .onChange(of: vm.localFile, initial: true) { _, file in thumbnails.open(file) }
         .animation(.easeOut(duration: 0.2), value: vm.miniGuideVisible)
@@ -247,22 +295,16 @@ private struct IOSPlayerContent: View {
                 try? await Task.sleep(for: .seconds(6))
             }
             if env["STEPLAYER_DEMO_ZAP"] == "1" { vm.zap(1) } else { demoPinned = true; poke() }
-            // STEPLAYER_DEMO_SHEET=menu|text|sleep|speed|aspect|audio (with STEPLAYER_DEMO_CONTROLS=1): opens that dialog.
-            switch env["STEPLAYER_DEMO_SHEET"] {
-            case "menu": open(.menu)
-            case "audio": open(.audio)
-            case "text": open(.text)
-            case "sleep": open(.sleep)
-            case "speed": open(.speed)
-            case "aspect": open(.aspect)
-            default: break
-            }
+            // STEPLAYER_DEMO_SHEET=menu|text|sleep|speed|aspect|audio|episodes (with STEPLAYER_DEMO_CONTROLS=1): opens that dialog.
+            if let sheet = env["STEPLAYER_DEMO_SHEET"].flatMap(Self.demoSheet) { open(sheet) }
         }
         .task {
             // STEPLAYER_DEMO_SCRIPT="6:zap,0.7:zap,5:toggle,1:seek=-0,3:state": timed player actions, each
             // "<seconds to wait>:<action>", logged with the player's state (lifecycle checks without touches).
             // Actions: zap, toggle, seek=<s> (negative: from the end), cancelnext, next, prev, pip, sleep=<minutes>,
-            // close, reopen (close, then the same item again 0.6 s later), state.
+            // close, reopen (close, then the same item again 0.6 s later), state, controls (a tap on the video),
+            // lock, unlock, hidenext (the ✕ of the next-episode offer), episode=<n> (n-th of the episode list, 0-based),
+            // sheet=<name> (a dialog, names as STEPLAYER_DEMO_SHEET; sheet=none closes it).
             guard let script = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_SCRIPT"], !Self.demoScriptStarted else { return }
             Self.demoScriptStarted = true // once per launch: not again in a player reopened by the script
             let vm = vm, app = app, close = close
@@ -288,6 +330,13 @@ private struct IOSPlayerContent: View {
                     case "pip": pip()
                     case "sleep": vm.setSleepTimer(minutes: Int(action.dropFirst(6)))
                     case "close": close()
+                    case "controls": if locked { unlockShownAt = Date() } else { videoTap() }
+                    case "lock": lock()
+                    case "unlock": unlock()
+                    case "hidenext": nextOfferHiddenFor = vm.currentEpisodeId
+                    case "sheet": sheet = Self.demoSheet(String(action.dropFirst(6)))
+                    case "episode":
+                        if let n = Int(action.dropFirst(8)), n < vm.episodes.count { vm.playEpisode(vm.episodes[n]) }
                     case "dtap": burstSeek(forward: action.hasSuffix("right")) // dtap=left|right: one double-tap step
                     case "scrub": // scrub=<s>: the seek bar held at that position (bubble + preview), as a finger would
                         if let to = Double(action.dropFirst(6)) { scrub = to; vm.scrub(to: to); thumbnails.request(to) }
@@ -299,17 +348,84 @@ private struct IOSPlayerContent: View {
                         app.play(item)
                     default: break
                     }
-                    PlaybackErrorText.note("demo \(action): \(vm.demoState)")
+                    PlaybackErrorText.note("demo \(action): \(vm.demoState) controls=\(controlsShown) locked=\(locked) offer=\(showsNextOffer)")
                 }
             }
         }
         #endif
         .onChange(of: speed) { _, _ in applyVideoSettings() }
+        #if DEBUG
+        // STEPLAYER_DEMO_PLAYER_WIDTH=<points>: the player laid out that wide (a narrow iPad split view, a phone in
+        // portrait) on whatever simulator is at hand.
+        .frame(maxWidth: ProcessInfo.processInfo.environment["STEPLAYER_DEMO_PLAYER_WIDTH"].flatMap(Double.init).map { CGFloat($0) } ?? .infinity)
+        #endif
     }
 
     #if DEBUG
     private static var demoScriptStarted = false
+
+    private static func demoSheet(_ name: String) -> PlayerSheet? {
+        switch name {
+        case "episodes": return .episodes
+        case "menu": return .menu
+        case "audio": return .audio
+        case "text": return .text
+        case "sleep": return .sleep
+        case "speed": return .speed
+        case "aspect": return .aspect
+        default: return nil
+        }
+    }
     #endif
+
+    // MARK: Lock, next-episode offer
+
+    private func lock() {
+        vm.interaction()
+        locked = true
+        controlsVisible = false
+        unlockShownAt = Date() // shown at once: where to tap to get the controls back
+    }
+
+    private func unlock() {
+        locked = false
+        unlockShownAt = nil
+        poke()
+    }
+
+    /// Where the padlock of the top bar is: the only thing a locked screen answers to.
+    private var unlockButton: some View {
+        Button(action: unlock) {
+            HStack(spacing: 4) {
+                Text("Tocca per sbloccare").font(AppFont.labelLarge).lineLimit(1)
+                Image(systemName: "lock.open").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 16)
+            .background(.black.opacity(0.6), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressStyle(radius: 22, scale: 1.04))
+        .accessibilityLabel("Sblocca i controlli")
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .padding(.horizontal, 16).padding(.vertical, 14)
+    }
+
+    private var showsNextOffer: Bool {
+        vm.offersNextEpisode && !blocking && !locked && sheet == nil && !drawerOpen && scrub == nil
+            && vm.stillWatchingCountdown == nil && nextOfferHiddenFor != vm.currentEpisodeId
+            && !(avEngine?.isPictureInPictureActive ?? false)
+    }
+
+    /// With the controls on a short screen (a phone in landscape) the offer is level with the ±10 s buttons: it
+    /// only gets the room to their right. Anywhere else it is as wide as it likes.
+    private func nextOfferMaxWidth(in size: CGSize) -> CGFloat {
+        guard controlsShown, canSeek else { return 340 }
+        let transportBottom = size.height / 2 + 38
+        let offerTop = size.height - bottomHeight - 6 - 56
+        if offerTop >= transportBottom + 8 { return 340 }
+        return max(132, size.width / 2 - 122 - 24 - 12) // 122: half of "−10, play, +10"; 24: the trailing margin
+    }
 
     private func videoTap() {
         if drawerOpen { withAnimation(.easeOut(duration: 0.2)) { drawerOpen = false } } else { toggleControls() }
@@ -373,14 +489,14 @@ private struct IOSPlayerContent: View {
         }
     }
 
-    // MARK: Controls (top bar, centre transport, bottom live info / seek bar)
+    // MARK: Controls (top bar, centre transport, bottom live info / seek bar + actions)
 
     private var controls: some View {
         ZStack {
             VStack(spacing: 0) {
                 LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom).frame(height: 150)
                 Spacer()
-                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).frame(height: 170)
+                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).frame(height: 210)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -389,7 +505,8 @@ private struct IOSPlayerContent: View {
                 topBar
                 Spacer(minLength: 0)
                 bottom
-                    .padding(.horizontal, 24).padding(.vertical, 18)
+                    .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomHeight = $0 }
             }
             centre
         }
@@ -397,32 +514,17 @@ private struct IOSPlayerContent: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
-    /// Title on the left, actions on the right. With many actions (live: last channel, list; audio, subtitles,
-    /// format, options, speed, PiP, AirPlay) on a narrow screen the row didn't fit and the title covered the
-    /// actions: now the title shrinks first (ellipsis) and, if even that isn't enough, the actions move to a second
-    /// row under the title.
+    /// Back and title on the left; on the right always the same three: AirPlay, Picture in Picture, lock. The row
+    /// used to carry up to nine icons, each one there or not depending on the content and on the player in use
+    /// (no format, speed or Picture in Picture with the advanced player, audio only with several tracks, ...):
+    /// everything else now has a fixed place in the row of actions at the bottom.
     private var topBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                RoundIconButton(symbol: "arrow.left", label: "Indietro", tint: .white, action: close)
-                Spacer().frame(width: 8)
-                // Ideal width 160: the row "fits" as long as the actions and a short title do; the title then takes
-                // whatever space is left and truncates.
-                titleBlock.frame(minWidth: 0, idealWidth: 160, maxWidth: .infinity, alignment: .leading)
-                Spacer().frame(width: 8)
-                topActions
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 0) {
-                    RoundIconButton(symbol: "arrow.left", label: "Indietro", tint: .white, action: close)
-                    Spacer().frame(width: 8)
-                    titleBlock.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    topActions
-                }
-            }
+        HStack(spacing: 0) {
+            RoundIconButton(symbol: "arrow.left", label: "Indietro", tint: .white, action: close)
+            Spacer().frame(width: 8)
+            titleBlock.frame(maxWidth: .infinity, alignment: .leading)
+            Spacer().frame(width: 8)
+            topActions
         }
         .padding(.horizontal, 16).padding(.vertical, 14)
     }
@@ -437,46 +539,33 @@ private struct IOSPlayerContent: View {
         }
     }
 
-    /// The action icons, never compressed (fixed size): only the title gives way.
+    /// Never compressed (fixed size): only the title gives way.
     private var topActions: some View {
         HStack(spacing: 0) {
-            if vm.isLive && vm.lastChannelName != nil {
-                RoundIconButton(symbol: "clock.arrow.circlepath", label: "Ultimo canale", tint: .white) { vm.back(); poke() }
-            }
-            if vm.isLive && vm.zapList.count > 1 {
-                RoundIconButton(symbol: "list.bullet", label: "Canali", tint: .white) {
-                    vm.interaction()
-                    controlsVisible = false
-                    withAnimation(.easeOut(duration: 0.22)) { drawerOpen = true }
+            AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+            // Only AVPlayer has Picture in Picture: with the advanced player (MKV, AVI, MPEG-TS, a stream opened
+            // for its audio track or for a sync adjustment) the button stays in its place, dimmed, and says why.
+            let pip = avEngine?.pipController
+            RoundIconButton(symbol: "pip.enter", label: "Picture in picture", tint: .white) {
+                if let pip {
+                    pip.startPictureInPicture()
+                } else if vm.engine != nil {
+                    hint = AVPictureInPictureController.isPictureInPictureSupported()
+                        ? "Picture in picture non è disponibile per questo formato video"
+                        : "Picture in picture non è disponibile su questo dispositivo"
+                    poke()
                 }
             }
-            if vm.audioTracks.count > 1 {
-                RoundIconButton(symbol: "music.note", label: "Audio", tint: .white) { open(.audio) }
-            }
-            // Always visible: style and track choice even when the stream has no subtitles (or they load late).
-            RoundIconButton(symbol: "captions.bubble", label: "Sottotitoli", tint: .white) { open(.text) }
-            if avEngine != nil {
-                RoundIconButton(symbol: "aspectratio", label: "Formato", tint: .white) { open(.aspect) }
-            }
-            RoundIconButton(symbol: "slider.horizontal.3", label: "Opzioni", tint: .white) { open(.menu) }
-            if !vm.isLive && avEngine != nil {
-                RoundIconButton(symbol: "gauge.with.dots.needle.67percent", label: "Velocità", tint: .white) { open(.speed) }
-            }
-            if let pip = avEngine?.pipController {
-                RoundIconButton(symbol: "pip.enter", label: "Picture in picture", tint: .white) { pip.startPictureInPicture() }
-            }
-            AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+            .opacity(pip == nil ? 0.38 : 1)
+            // Each padlock shows what its button does: closed here (it locks), open on the button that unlocks.
+            RoundIconButton(symbol: "lock", label: "Blocca i controlli", tint: .white) { lock() }
         }
         .fixedSize()
     }
 
+    /// −10 s, play / pause, +10 s (live: play / pause only). Previous / next episode are in the actions below.
     private var centre: some View {
-        // Episodes: previous / next episode on the outside (Netflix / YouTube). Tighter spacing so the five buttons
-        // fit a 375 pt wide phone in portrait.
-        HStack(spacing: vm.isEpisode ? 16 : 28) {
-            if vm.isEpisode {
-                EpisodeStepButton(forward: false, size: 48, enabled: vm.previousEpisode != nil) { vm.playPreviousEpisode(); poke() }
-            }
+        HStack(spacing: 28) {
             if canSeek {
                 RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 56, tint: .white) { skipTaps += 1; vm.seek(by: -10); poke() }
             }
@@ -484,68 +573,115 @@ private struct IOSPlayerContent: View {
             if canSeek {
                 RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 56, tint: .white) { skipTaps += 1; vm.seek(by: 10); poke() }
             }
-            if vm.isEpisode {
-                EpisodeStepButton(forward: true, size: 48, enabled: vm.nextEpisode != nil) { vm.playNextEpisode(); poke() }
-            }
         }
         .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: skipTaps)
     }
 
     private var canSeek: Bool { !vm.isLive && vm.duration > 0 }
 
-    @ViewBuilder private var bottom: some View {
-        if vm.isLive {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    LiveBadge()
-                    Text(vm.nowProgram?.title ?? "Nessuna informazione sul programma").font(AppFont.titleMedium).foregroundStyle(.white).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let p = vm.nowProgram {
-                        Text("\(Fmt.time(p.startAt)) – \(Fmt.time(p.endAt))").font(AppFont.labelLarge).foregroundStyle(.white.opacity(0.7))
-                    }
-                }
-                if let p = vm.nowProgram {
-                    EpgProgressBar(startAt: p.startAt, endAt: p.endAt, height: 4).padding(.top, 10)
-                }
-                if let n = vm.nextProgram {
-                    Text("Dopo: \(Fmt.time(n.startAt))  \(n.title)").font(AppFont.bodyMedium).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                        .padding(.top, 8)
-                }
-            }
-        } else {
-            let total = max(vm.duration, 1)
-            let value = scrub ?? vm.currentTime
-            VStack(spacing: 2) {
-                SeekBar(value: min(value, total), total: total, enabled: canSeek,
-                        // Preview: the video follows the finger, as on Android.
-                        onScrub: { scrub = $0; vm.scrub(to: $0); thumbnails.request($0); poke() },
-                        onCommit: { vm.endScrub(at: $0); scrub = nil; thumbnails.reset(); poke() })
-                    .overlay(alignment: .topLeading) {
-                        // The bubble over the thumb: a frame of the downloaded file, or just the time when streaming.
-                        if let scrub {
-                            GeometryReader { geo in
-                                // Centred on the thumb (same geometry as SeekBar), kept inside the bar's width.
-                                let centre = (geo.size.width - 4) * min(max(scrub / total, 0), 1) + 2
-                                let x = min(max(centre - ScrubBubble.width / 2, 0), max(0, geo.size.width - ScrubBubble.width))
-                                Color.clear.overlay(alignment: .topLeading) {
-                                    ScrubBubble(image: thumbnails.image, seconds: scrub)
-                                        .frame(width: ScrubBubble.width)
-                                        .alignmentGuide(.top) { $0[.bottom] + 6 } // its bottom 6 pt above the bar
-                                        .alignmentGuide(.leading) { _ in -x }
-                                }
+    private var bottom: some View {
+        VStack(spacing: 6) {
+            if vm.isLive { LiveProgramInfo(vm: vm) } else { seekRow }
+            actionRow
+        }
+    }
+
+    /// Elapsed time, seek bar, time left: one line (the times used to be on a line of their own under the bar).
+    private var seekRow: some View {
+        let total = max(vm.duration, 1)
+        let value = scrub ?? vm.currentTime
+        return HStack(spacing: 12) {
+            Text(Fmt.clock(value)).font(AppFont.labelLarge).foregroundStyle(.white).monospacedDigit().fixedSize()
+            SeekBar(value: min(value, total), total: total, enabled: canSeek,
+                    // Preview: the video follows the finger, as on Android.
+                    onScrub: { scrub = $0; vm.scrub(to: $0); thumbnails.request($0); poke() },
+                    onCommit: { vm.endScrub(at: $0); scrub = nil; thumbnails.reset(); poke() })
+                .overlay(alignment: .topLeading) {
+                    // The bubble over the thumb: a frame of the downloaded file, or just the time when streaming.
+                    if let scrub {
+                        GeometryReader { geo in
+                            // Centred on the thumb (same geometry as SeekBar), kept inside the bar's width.
+                            let centre = (geo.size.width - 4) * min(max(scrub / total, 0), 1) + 2
+                            let x = min(max(centre - ScrubBubble.width / 2, 0), max(0, geo.size.width - ScrubBubble.width))
+                            Color.clear.overlay(alignment: .topLeading) {
+                                ScrubBubble(image: thumbnails.image, seconds: scrub)
+                                    .frame(width: ScrubBubble.width)
+                                    .alignmentGuide(.top) { $0[.bottom] + 6 } // its bottom 6 pt above the bar
+                                    .alignmentGuide(.leading) { _ in -x }
                             }
-                            .allowsHitTesting(false)
                         }
+                        .allowsHitTesting(false)
                     }
-                HStack {
-                    Text(Fmt.clock(value)).font(AppFont.labelLarge).foregroundStyle(.white).monospacedDigit()
-                    Spacer()
-                    Text(vm.duration > 0 ? "-" + Fmt.clock(max(0, vm.duration - value)) : "")
-                        .font(AppFont.labelLarge).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
+                }
+            if vm.duration > 0 {
+                Text("-" + Fmt.clock(max(0, vm.duration - value)))
+                    .font(AppFont.labelLarge).foregroundStyle(.white.opacity(0.7)).monospacedDigit().fixedSize()
+            }
+        }
+        // Controls closed mid-drag (a dialog, PiP...): never leave the player silenced in preview mode.
+        .onDisappear { if scrub != nil || vm.scrubbing { vm.endScrub(at: nil); scrub = nil; thumbnails.reset() } }
+    }
+
+    // MARK: Actions (the labelled row under the seek bar)
+
+    /// The same actions in the same places whatever is playing with whichever player: one that can't be used now
+    /// stays there dimmed instead of going away.
+    private var actions: [PlayerAction] {
+        let tracks = PlayerAction(.tracks) { open(.text) }
+        let more = PlayerAction(.more) { open(.menu) }
+        if vm.isLive {
+            var list = [PlayerAction(.channels, enabled: vm.zapList.count > 1) {
+                vm.interaction()
+                controlsVisible = false
+                withAnimation(.easeOut(duration: 0.22)) { drawerOpen = true }
+            }]
+            if vm.lastChannelName != nil {
+                list.append(PlayerAction(.lastChannel) { vm.back(); poke() })
+            }
+            return list + [tracks, more]
+        }
+        // The speed is AVPlayer's: with the advanced player the action says so instead of opening the choices.
+        let noSpeed = vm.engine != nil && avEngine == nil
+        var list = [PlayerAction(.speed, label: PlayerAction.speedLabel(noSpeed ? 1 : speed), dimmed: noSpeed) {
+            if noSpeed {
+                hint = "La velocità non è disponibile per questo formato video"
+                poke()
+            } else {
+                open(.speed)
+            }
+        }]
+        if vm.isEpisode {
+            list.append(PlayerAction(.episodes) { open(.episodes) })
+        }
+        list += [tracks, more]
+        if vm.isEpisode {
+            list.append(PlayerAction(.next, enabled: vm.nextEpisode != nil) {
+                vm.playNextEpisode()
+                poke()
+            })
+        }
+        return list
+    }
+
+    /// Wide (a phone in landscape, an iPad): icon and label side by side, spread over the width. Narrow (portrait,
+    /// an iPad split view, large text): equal columns with the icon above the label.
+    private var actionRow: some View {
+        let list = actions
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                ForEach(list) { action in
+                    if action.id != list.first?.id { Spacer(minLength: 3) }
+                    PlayerActionButton(action: action, stacked: false)
+                    if action.id != list.last?.id { Spacer(minLength: 3) }
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(list) { action in
+                    PlayerActionButton(action: action, stacked: true)
                 }
             }
-            // Controls closed mid-drag (a dialog, PiP...): never leave the player silenced in preview mode.
-            .onDisappear { if scrub != nil || vm.scrubbing { vm.endScrub(at: nil); scrub = nil; thumbnails.reset() } }
         }
     }
 
@@ -561,15 +697,22 @@ private struct IOSPlayerContent: View {
             OptionsDialog(title: "Audio", options: tracks.map { ($0.name, $0.isSelected) },
                           onSelect: { vm.selectAudio(tracks[$0]) }, onDismiss: dismiss)
         case .text:
+            // "Audio e sottotitoli": the audio track (a choice with several tracks, otherwise just which one it is),
+            // then the subtitle track, style and delay.
             let st = vm.subtitleStyle
             let current = vm.subtitleTracks.first { $0.isSelected }?.name ?? "Disattivati"
+            let audio = vm.audioTracks.first { $0.isSelected } ?? vm.audioTracks.first
             let entries: [(String, PlayerSheet?)] =
-                (vm.subtitleTracks.isEmpty ? [("Nessun sottotitolo in questo contenuto", nil)] : [("Lingua sottotitoli: \(current)", .textTrack)])
+                (audio.map { [("Audio: \($0.name)", vm.audioTracks.count > 1 ? PlayerSheet.audio : nil)] } ?? [])
+                + (vm.subtitleTracks.isEmpty ? [("Nessun sottotitolo in questo contenuto", nil)] : [("Lingua sottotitoli: \(current)", .textTrack)])
                 + [("Dimensione: \(Int((st?.scale ?? 1) * 100))%", .subSize),
                    ("Colore: \(SubtitleChoices.colorName(st?.color ?? .white))", .subColor),
                    ("Sfondo del testo: \(SubtitleChoices.backgroundName(st?.background ?? .none))", .subBackground)]
                 + (vm.subtitleTracks.isEmpty ? [] : [("Ritardo sottotitoli", .subSync)])
-            MenuDialog(title: "Sottotitoli", items: entries.map(\.0), onSelect: { i in sheet = entries[i].1 ?? .text }, onDismiss: dismiss)
+            MenuDialog(title: "Audio e sottotitoli", items: entries.map(\.0), onSelect: { i in sheet = entries[i].1 ?? .text }, onDismiss: dismiss)
+        case .episodes:
+            EpisodesDialog(episodes: vm.episodes, currentId: vm.currentEpisodeId,
+                           onSelect: { vm.playEpisode($0); sheet = nil; poke() }, onDismiss: dismiss)
         case .subSize:
             OptionsDialog(title: "Dimensione", options: SubtitleChoices.scales.map { ("\(Int($0 * 100))%", $0 == vm.subtitleStyle?.scale) },
                           onSelect: { vm.updateSubtitleStyle(scale: SubtitleChoices.scales[$0]); sheet = .text }, onDismiss: { sheet = .text })
@@ -587,15 +730,16 @@ private struct IOSPlayerContent: View {
             OptionsDialog(title: "Formato", options: AspectMode.allCases.map { ($0.title, $0 == aspect) },
                           onSelect: { aspect = AspectMode(rawValue: $0) ?? .fit }, onDismiss: dismiss)
         case .speed:
-            let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
-            OptionsDialog(title: "Velocità",
-                          options: speeds.map { ($0 == 1 ? "Normale" : "\(String(format: "%g", $0).replacingOccurrences(of: ".", with: ","))x", $0 == speed) },
+            let speeds = PlayerAction.speeds
+            OptionsDialog(title: "Velocità", options: speeds.map { (PlayerAction.speedChoice($0), $0 == speed) },
                           onSelect: { speed = speeds[$0] }, onDismiss: dismiss)
         case .menu:
-            let entries: [(String, PlayerSheet?)] = [("Timer di spegnimento", .sleep), ("Sincronizzazione audio", .audioSync)]
+            // "Altro": what the top bar's format and options buttons used to open.
+            let entries: [(String, PlayerSheet?)] = (avEngine != nil ? [("Formato: \(aspect.title)", PlayerSheet.aspect)] : [])
+                + [("Timer di spegnimento", .sleep), ("Sincronizzazione audio", .audioSync)]
                 + (vm.subtitleTracks.isEmpty ? [] : [("Ritardo sottotitoli", .subSync)])
                 + [("Statistiche: \(vm.showStats ? "ON" : "OFF")", nil), ("Perché si blocca?", nil)]
-            MenuDialog(title: "Opzioni", items: entries.map(\.0), onSelect: { i in
+            MenuDialog(title: "Altro", items: entries.map(\.0), onSelect: { i in
                 let (label, next) = entries[i]
                 if let next { sheet = next }
                 else if label.hasPrefix("Statistiche") { vm.showStats.toggle(); sheet = nil }
@@ -611,6 +755,83 @@ private struct IOSPlayerContent: View {
         case .subSync:
             DelayDialog(title: "Ritardo sottotitoli", valueMs: vm.subtitleDelayMs, step: 100, onChange: { vm.setSubtitleDelay($0) }, onDismiss: dismiss)
         }
+    }
+}
+
+private struct PlayerActionButton: View {
+    let action: PlayerAction
+    /// Icon above the label in a column as wide as the others (narrow screens), instead of side by side.
+    let stacked: Bool
+
+    var body: some View {
+        Button(action: action.action) {
+            Group {
+                if stacked {
+                    VStack(spacing: 4) {
+                        Image(systemName: action.symbol).font(.system(size: 20, weight: .semibold)).frame(height: 24)
+                        Text(action.label).font(AppFont.labelMedium).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.75)
+                    }
+                    .padding(.vertical, 6).padding(.horizontal, 2)
+                    .frame(maxWidth: .infinity)
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: action.symbol).font(.system(size: 18, weight: .semibold))
+                        Text(action.label).font(AppFont.labelLarge).lineLimit(1)
+                    }
+                    .fixedSize()
+                    .padding(.vertical, 12).padding(.horizontal, 6)
+                }
+            }
+            .foregroundStyle(.white)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(radius: 12, scale: 1.04))
+        .disabled(!action.enabled)
+        .opacity(action.enabled && !action.dimmed ? 1 : 0.38)
+        .accessibilityLabel(action.label)
+    }
+}
+
+/// "Prossimo episodio" offered in the last part of an episode (bottom right, also with the controls hidden): a tap
+/// plays the next one, the ✕ hides the offer for this episode. Small on purpose: the rest of the screen stays free.
+private struct NextEpisodeOffer: View {
+    let episode: Episode
+    let onPlay: () -> Void
+    let onHide: () -> Void
+
+    private var name: String { "S\(episode.season) E\(episode.number) · \(episode.title)" }
+    /// Room for the second line (the episode), which follows the text size.
+    @ScaledMetric(relativeTo: .caption) private var nameHeight: CGFloat = 16
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onPlay) {
+                HStack(spacing: 10) {
+                    Image(systemName: "forward.end.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.primary)
+                    // The episode on a second line, never wider than the label: a long title doesn't stretch the button.
+                    Text("Prossimo episodio").font(AppFont.labelLarge).foregroundStyle(Theme.textPrimary).lineLimit(1).minimumScaleFactor(0.7)
+                        .padding(.bottom, nameHeight)
+                        .overlay(alignment: .bottomLeading) {
+                            Text(name).font(AppFont.bodySmall).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        }
+                }
+                .padding(.leading, 16).padding(.trailing, 10)
+                .frame(minHeight: 52)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(radius: 26, scale: 1.03))
+            .accessibilityLabel("Prossimo episodio: \(name)")
+            Rectangle().fill(Theme.outline).frame(width: 1, height: 26)
+            Button(action: onHide) {
+                Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.textSecondary)
+                    .frame(width: 42, height: 52)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(radius: 26, scale: 1.05))
+            .accessibilityLabel("Nascondi")
+        }
+        .background(Theme.surface.opacity(0.94), in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.outline, lineWidth: 1))
     }
 }
 
@@ -888,6 +1109,193 @@ private struct SeekBar: View {
 }
 #endif
 
+// MARK: - Shared by the iPhone / iPad and Apple TV players
+
+/// One action of the row under the seek bar. The same actions, labels and icons in the same order on every
+/// player: iPhone / iPad, the Apple TV player for the other formats, and the menu buttons of Apple's player.
+private struct PlayerAction: Identifiable {
+    enum Kind: String {
+        case speed, episodes, tracks, more, next, channels, lastChannel
+
+        var label: String {
+            switch self {
+            case .speed: return "Velocità"
+            case .episodes: return "Episodi"
+            case .tracks: return "Audio e sottotitoli"
+            case .more: return "Altro"
+            case .next: return "Prossimo episodio"
+            case .channels: return "Canali"
+            case .lastChannel: return "Ultimo canale"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .speed: return "gauge.with.dots.needle.67percent"
+            case .episodes: return "rectangle.stack"
+            case .tracks: return "captions.bubble"
+            case .more: return "ellipsis.circle"
+            case .next: return "forward.end.fill"
+            case .channels: return "list.bullet"
+            case .lastChannel: return "clock.arrow.circlepath"
+            }
+        }
+    }
+
+    let kind: Kind
+    let label: String
+    /// False: in its place but not usable (no next episode, no channel list).
+    let enabled: Bool
+    /// Usable only to explain why it isn't available now.
+    let dimmed: Bool
+    let action: () -> Void
+
+    var id: String { kind.rawValue }
+    var symbol: String { kind.symbol }
+
+    init(_ kind: Kind, label: String? = nil, enabled: Bool = true, dimmed: Bool = false, action: @escaping () -> Void) {
+        self.kind = kind
+        self.label = label ?? kind.label
+        self.enabled = enabled
+        self.dimmed = dimmed
+        self.action = action
+    }
+
+    static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+
+    /// "1x", "1,5x", "0,75x".
+    static func speedText(_ speed: Float) -> String {
+        String(format: "%g", speed).replacingOccurrences(of: ".", with: ",") + "x"
+    }
+
+    /// "Velocità (1x)".
+    static func speedLabel(_ speed: Float) -> String { "\(Kind.speed.label) (\(speedText(speed)))" }
+
+    /// The speed in the list of choices: "Normale", "1,5x".
+    static func speedChoice(_ speed: Float) -> String { speed == 1 ? "Normale" : speedText(speed) }
+}
+
+/// Live, in the place of the seek bar: the programme on air with its times and progress, and the one after it.
+private struct LiveProgramInfo: View {
+    @Bindable var vm: PlayerViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Theme.isTV ? 16 : 10) {
+                LiveBadge()
+                Text(vm.nowProgram?.title ?? "Nessuna informazione sul programma").font(AppFont.titleMedium).foregroundStyle(.white).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let p = vm.nowProgram {
+                    Text("\(Fmt.time(p.startAt)) – \(Fmt.time(p.endAt))").font(AppFont.labelLarge).foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            if let p = vm.nowProgram {
+                EpgProgressBar(startAt: p.startAt, endAt: p.endAt, height: Theme.isTV ? 6 : 4).padding(.top, Theme.isTV ? 14 : 10)
+            }
+            if let n = vm.nextProgram {
+                Text("Dopo: \(Fmt.time(n.startAt))  \(n.title)").font(AppFont.bodyMedium).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                    .padding(.top, Theme.isTV ? 12 : 8)
+            }
+        }
+    }
+}
+
+/// The series' episodes in playing order, season by season: the one on screen is marked and scrolled into view.
+private struct EpisodesDialog: View {
+    let episodes: [Episode]
+    let currentId: String?
+    let onSelect: (Episode) -> Void
+    let onDismiss: () -> Void
+    /// Apple TV: the list opens with the focus on the episode being played (the focus is also what scrolls it).
+    @FocusState private var focusedId: String?
+
+    /// Seasons in the order the episodes come in (the same as next / previous episode).
+    private var seasons: [(number: Int32, episodes: [Episode])] {
+        var out: [(number: Int32, episodes: [Episode])] = []
+        for e in episodes {
+            if let last = out.indices.last, out[last].number == e.season { out[last].episodes.append(e) } else { out.append((e.season, [e])) }
+        }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Episodi").font(AppFont.headlineSmall).foregroundStyle(Theme.textPrimary)
+            // A few episodes: the card is as tall as they are. A long list scrolls inside it, on the current one.
+            if episodes.count <= 8 {
+                ViewThatFits(in: .vertical) {
+                    VStack(alignment: .leading, spacing: 0) { rows }
+                    scrollingRows
+                }
+            } else {
+                scrollingRows
+            }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                TextAction(title: "Annulla", action: onDismiss)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: Theme.isTV ? 760 : 420, alignment: .leading)
+        .background(Theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .padding(24)
+        #if os(tvOS)
+        .defaultFocus($focusedId, currentId)
+        #endif
+    }
+
+    private var scrollingRows: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                #if os(tvOS)
+                // Not lazy: the row of the episode being played must exist to take the focus, wherever it is.
+                VStack(alignment: .leading, spacing: 0) { rows }
+                #else
+                LazyVStack(alignment: .leading, spacing: 0) { rows }
+                #endif
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onAppear {
+                if let currentId { DispatchQueue.main.async { proxy.scrollTo(currentId, anchor: .center) } }
+            }
+        }
+    }
+
+    @ViewBuilder private var rows: some View {
+        ForEach(Array(seasons.enumerated()), id: \.offset) { _, season in
+            Text("Stagione \(season.number)").font(AppFont.labelLarge).foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 4)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(season.episodes, id: \.id) { e in
+                let current = e.id == currentId
+                Button { if current { onDismiss() } else { onSelect(e) } } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: current ? "play.fill" : "play")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(current ? Theme.primary : Theme.textSecondary)
+                            .frame(width: 18)
+                        Text(e.title.isEmpty ? "Episodio \(e.number)" : "E\(e.number) · \(e.title)")
+                            .font(AppFont.bodyLarge).foregroundStyle(Theme.textPrimary)
+                            .multilineTextAlignment(.leading).lineLimit(2)
+                        Spacer(minLength: 0)
+                        if current {
+                            Text("In riproduzione").font(AppFont.labelMedium).foregroundStyle(Theme.primary).lineLimit(1).fixedSize()
+                        }
+                    }
+                    .padding(.vertical, 10).padding(.horizontal, 8)
+                    .background(current ? Theme.primary.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(radius: 10, scale: 1.01))
+                .accessibilityLabel("Stagione \(e.season), episodio \(e.number), \(e.title)")
+                .accessibilityAddTraits(current ? .isSelected : [])
+                .focused($focusedId, equals: e.id)
+                .id(e.id)
+            }
+        }
+    }
+}
+
 #if os(tvOS)
 /// Hold-to-scrub on the VLC player's seek bar (Siri Remote): a click on the left / right of the remote seeks ∓10 s;
 /// held, the position moves on (10 s steps, 30 s after 1.5 s, 60 s after 3 s) on the bar only, and the video makes
@@ -950,7 +1358,7 @@ final class TVHoldScrubber {
 private struct TVSeekBar: View {
     @Bindable var vm: PlayerViewModel
     let scrubber: TVHoldScrubber
-    var focus: FocusState<Bool>.Binding
+    var focus: FocusState<TVPlayerFocus?>.Binding
     @State private var focused = false
 
     var body: some View {
@@ -990,7 +1398,7 @@ private struct TVSeekBar: View {
                 onFocus: { focused = $0; if !$0 { scrubber.ended(vm: vm) } },
                 onArrow: { forward, down in down ? scrubber.began(forward: forward, vm: vm) : scrubber.ended(vm: vm) },
                 onSelect: { vm.togglePlay() })
-            .focused(focus)
+            .focused(focus, equals: .seekBar)
         }
         .animation(.easeOut(duration: 0.15), value: focused)
         .accessibilityElement()
@@ -1055,22 +1463,6 @@ private struct TVPressCatcher: UIViewRepresentable {
 }
 #endif
 
-/// "Episodio precedente" / "Episodio successivo" next to the ±10 s buttons (iOS and tvOS). Without an episode in
-/// that direction it stays in place, dimmed and disabled (not focusable on tvOS), so the row never shifts.
-private struct EpisodeStepButton: View {
-    let forward: Bool
-    var size: CGFloat
-    let enabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        RoundIconButton(symbol: forward ? "forward.end.fill" : "backward.end.fill",
-                        label: forward ? "Episodio successivo" : "Episodio precedente", size: size, tint: .white, action: action)
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.35)
-    }
-}
-
 // MARK: - tvOS
 
 #if os(tvOS)
@@ -1079,13 +1471,18 @@ private struct TVPlayerContent: View {
     let close: () -> Void
     let diagnose: () -> Void
     @Environment(AppModel.self) private var app
+    /// "Velocità" of Apple's player, kept from one episode to the next (each one has a new AVPlayer).
+    @State private var speed: Float = 1
+    /// The player on screen is the custom one, whose controls are always there: the banner of a channel change
+    /// goes above them instead of on top of the row of actions. Kept while the next channel is opening.
+    @State private var customControls = false
 
     private var blocking: Bool { vm.failure != nil || vm.retryCountdown != nil || vm.busy != nil }
 
     var body: some View {
         ZStack {
             if let av = vm.engine as? AVPlayerEngine {
-                TVPlayerController(player: av.player, vm: vm, diagnose: diagnose)
+                TVPlayerController(player: av.player, vm: vm, speed: $speed, diagnose: diagnose)
                     .id(vm.engineGeneration)
                     .ignoresSafeArea()
             } else if let engine = vm.engine {
@@ -1098,12 +1495,14 @@ private struct TVPlayerContent: View {
                 ZapBanner(vm: vm)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(40)
+                    .padding(.bottom, customControls ? 290 : 0)
                     .allowsHitTesting(false)
             }
             if vm.showStats && !vm.statsLines.isEmpty {
                 StatsOverlay(lines: vm.statsLines)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(60)
+                    .padding(.top, customControls ? 110 : 0) // under the custom player's title
             }
             if let seconds = vm.retryCountdown {
                 RetryOverlay(seconds: seconds) { vm.cancelRetry() }
@@ -1128,14 +1527,31 @@ private struct TVPlayerContent: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: vm.miniGuideVisible)
+        .onChange(of: vm.engineGeneration, initial: true) { _, _ in
+            if let engine = vm.engine { customControls = !(engine is AVPlayerEngine) }
+        }
         .sheet(isPresented: $vm.showChannelList) {
             ChannelDrawer(vm: vm, core: app.core) { vm.showChannelList = false }
                 .frame(width: 900, height: 900)
                 .background(Theme.background)
         }
-        .sheet(isPresented: $vm.showSyncPanel) { TVSyncPanel(vm: vm) }
-        .sheet(isPresented: $vm.showSubtitlePanel) { TVSubtitlePanel(vm: vm) }
-        .sheet(isPresented: $vm.showAudioPanel) { TVAudioPanel(vm: vm) }
+        .sheet(isPresented: $vm.showSyncPanel) { TVSyncPanel(vm: vm) { vm.showSyncPanel = false } }
+        .sheet(isPresented: $vm.showSubtitlePanel) { TVTracksPanel(vm: vm) }
+        .sheet(isPresented: $vm.showEpisodesPanel) {
+            EpisodesDialog(episodes: vm.episodes, currentId: vm.currentEpisodeId,
+                           onSelect: { episode in
+                               vm.showEpisodesPanel = false
+                               // The player under this sheet is replaced when the episode changes: only once the
+                               // sheet is gone, so that the focus goes back to a player that is there.
+                               Task { @MainActor in
+                                   try? await Task.sleep(for: .milliseconds(600))
+                                   vm.playEpisode(episode)
+                               }
+                           },
+                           onDismiss: { vm.showEpisodesPanel = false })
+                .frame(width: 860) // a sheet is as wide as its content asks: room for the episode titles
+        }
+        .sheet(isPresented: $vm.showMorePanel) { TVMorePanel(vm: vm, diagnose: diagnose) }
         .onChange(of: vm.channel?.id) { _, _ in vm.showChannelList = false }
     }
 }
@@ -1144,6 +1560,7 @@ private struct TVPlayerContent: View {
 private struct TVPlayerController: UIViewControllerRepresentable {
     let player: AVPlayer
     let vm: PlayerViewModel
+    @Binding var speed: Float
     let diagnose: () -> Void
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
@@ -1164,10 +1581,15 @@ private struct TVPlayerController: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
         if vc.player !== player { vc.player = player }
-        vc.transportBarCustomMenuItems = Self.menu(vm, diagnose: diagnose)
+        // "Velocità": the rate play starts and resumes at, and the current one when already playing.
+        if !vm.isLive, player.defaultRate != speed {
+            player.defaultRate = speed
+            if player.rate > 0 { player.rate = speed }
+        }
+        vc.transportBarCustomMenuItems = Self.menu(vm, speed: $speed, diagnose: diagnose)
         // Only in the last seconds (next-episode countdown): a contextual action is shown with focus, and while it was
         // up for the whole episode it took the remote's clicks and held arrows away from the transport bar (no ±10 s,
-        // no scrubbing). The transport bar has "Episodio successivo" the rest of the time.
+        // no scrubbing). The transport bar has "Prossimo episodio" the rest of the time.
         if vm.nextEpisode != nil, !vm.isLive, vm.nextEpisodeCountdown != nil {
             vc.contextualActions = [UIAction(title: "Prossimo episodio", image: UIImage(systemName: "forward.end.fill")) { _ in
                 vm.playNextEpisode()
@@ -1177,50 +1599,68 @@ private struct TVPlayerController: UIViewControllerRepresentable {
         }
     }
 
-    /// Transport-bar menus (Android "Opzioni"): channel list, last channel, sleep timer, sync, stats, diagnosis.
-    @MainActor static func menu(_ vm: PlayerViewModel, diagnose: @escaping () -> Void) -> [UIMenuElement] {
+    /// The transport bar's buttons: the same actions in the same order as the row of the other players (Apple's
+    /// bar shows them as icons next to the title; the name is the title of the menu each one opens).
+    /// Episode: Velocità · Episodi · Audio e sottotitoli · Altro · Prossimo episodio. Film: Velocità · Audio e
+    /// sottotitoli · Altro. Live: Canali · Ultimo canale · Audio e sottotitoli · Altro. The native bar has no
+    /// ±10 s buttons: a click on the left / right of the remote does that.
+    @MainActor static func menu(_ vm: PlayerViewModel, speed: Binding<Float>, diagnose: @escaping () -> Void) -> [UIMenuElement] {
+        typealias Kind = PlayerAction.Kind
+        func image(_ kind: Kind) -> UIImage? { UIImage(systemName: kind.symbol) }
         var items: [UIMenuElement] = []
-        // Episodes: previous / next episode as the first transport-bar buttons (the native bar has no ±10 s buttons:
-        // a click on the left / right of the remote does that). Dimmed when there is no episode that way.
+        if vm.isLive {
+            items.append(UIAction(title: Kind.channels.label, image: image(.channels),
+                                  attributes: vm.zapList.count > 1 ? [] : .disabled) { _ in vm.showChannelList = true })
+            if vm.lastChannelName != nil {
+                items.append(UIAction(title: Kind.lastChannel.label, image: image(.lastChannel)) { _ in vm.back() })
+            }
+        } else {
+            let current = speed.wrappedValue
+            items.append(UIMenu(title: PlayerAction.speedLabel(current), image: image(.speed), options: .singleSelection,
+                                children: PlayerAction.speeds.map { value in
+                UIAction(title: PlayerAction.speedChoice(value), state: value == current ? .on : .off) { _ in speed.wrappedValue = value }
+            }))
+            if vm.isEpisode {
+                items.append(UIAction(title: Kind.episodes.label, image: image(.episodes)) { _ in vm.showEpisodesPanel = true })
+            }
+        }
+        items.append(tracksMenu(vm))
+        items.append(UIMenu(title: Kind.more.label, image: image(.more), children: [
+            UIMenu(title: "Timer di spegnimento", subtitle: vm.sleepRemainingText, image: UIImage(systemName: "moon.zzz"),
+                   children: SleepChoice.allCases.filter { $0 != .programEnd || vm.canSleepAtProgramEnd }.map { choice in
+                UIAction(title: choice.title) { _ in choice.apply(to: vm) }
+            }),
+            UIAction(title: "Sincronizzazione audio", image: UIImage(systemName: "waveform")) { _ in vm.showSyncPanel = true },
+            UIAction(title: "Statistiche", image: UIImage(systemName: "chart.bar.xaxis"), state: vm.showStats ? .on : .off) { _ in
+                vm.showStats.toggle()
+            },
+            UIAction(title: "Perché si blocca?", image: UIImage(systemName: "stethoscope")) { _ in diagnose() },
+        ]))
         if vm.isEpisode {
-            items.append(UIAction(title: "Episodio precedente", image: UIImage(systemName: "backward.end.fill"),
-                                  attributes: vm.previousEpisode == nil ? .disabled : []) { _ in vm.playPreviousEpisode() })
-            items.append(UIAction(title: "Episodio successivo", image: UIImage(systemName: "forward.end.fill"),
+            // Dimmed when there is no episode after this one. The previous one is in "Episodi".
+            items.append(UIAction(title: Kind.next.label, image: image(.next),
                                   attributes: vm.nextEpisode == nil ? .disabled : []) { _ in vm.playNextEpisode() })
         }
-        // Also the tracks the system panel doesn't know: a file's tracks outside an alternate group, the audio
-        // streams muxed in a channel's HLS segments (played by reopening the stream with VLC).
-        if vm.audioTracks.count > 1 {
-            items.append(UIMenu(title: "Audio", image: UIImage(systemName: "music.note"), options: .singleSelection,
-                                children: vm.audioTracks.map { t in
-                UIAction(title: t.name, state: t.isSelected ? .on : .off) { _ in vm.selectAudio(t) }
-            }))
-        }
-        items.append(subtitleMenu(vm))
-        if vm.isLive && vm.zapList.count > 1 {
-            items.append(UIAction(title: "Canali", image: UIImage(systemName: "list.bullet")) { _ in vm.showChannelList = true })
-        }
-        if vm.isLive && vm.lastChannelName != nil {
-            items.append(UIAction(title: "Ultimo canale", image: UIImage(systemName: "clock.arrow.circlepath")) { _ in vm.back() })
-        }
-        items.append(UIMenu(title: "Timer di spegnimento", subtitle: vm.sleepRemainingText, image: UIImage(systemName: "moon.zzz"),
-                            children: SleepChoice.allCases.filter { $0 != .programEnd || vm.canSleepAtProgramEnd }.map { choice in
-            UIAction(title: choice.title) { _ in choice.apply(to: vm) }
-        }))
-        items.append(UIAction(title: "Sincronizzazione audio", image: UIImage(systemName: "waveform")) { _ in vm.showSyncPanel = true })
-        items.append(UIAction(title: "Statistiche", image: UIImage(systemName: "chart.bar.xaxis"), state: vm.showStats ? .on : .off) { _ in
-            vm.showStats.toggle()
-        })
-        items.append(UIAction(title: "Perché si blocca?", image: UIImage(systemName: "stethoscope")) { _ in diagnose() })
         return items
     }
 
-    /// Always in the transport bar: track (also offered by the system panel when the stream has tracks) and style.
-    @MainActor static func subtitleMenu(_ vm: PlayerViewModel) -> UIMenu {
+    /// "Audio e sottotitoli", always in the transport bar: the audio track, the subtitle track (both also offered
+    /// by the system panel when the stream declares its tracks) and the subtitle style.
+    @MainActor static func tracksMenu(_ vm: PlayerViewModel) -> UIMenu {
         let st = vm.subtitleStyle
         var children: [UIMenuElement] = []
+        // Also the tracks the system panel doesn't know: a file's tracks outside an alternate group, the audio
+        // streams muxed in a channel's HLS segments (played by reopening the stream with VLC).
+        if vm.audioTracks.count > 1 {
+            children.append(UIMenu(title: "Audio", options: .singleSelection, children: vm.audioTracks.map { t in
+                UIAction(title: t.name, state: t.isSelected ? .on : .off) { _ in vm.selectAudio(t) }
+            }))
+        } else if let only = vm.audioTracks.first {
+            children.append(UIAction(title: "Audio: \(only.name)", attributes: .disabled) { _ in })
+        }
         if vm.subtitleTracks.isEmpty {
-            children.append(UIAction(title: "Nessun sottotitolo in questo contenuto", attributes: .disabled) { _ in })
+            // Short: the system menu cuts a longer line ("Nessun sottotitolo in questo co…").
+            children.append(UIAction(title: "Nessun sottotitolo", attributes: .disabled) { _ in })
         } else {
             children.append(UIMenu(title: "Lingua sottotitoli", options: .singleSelection, children:
                 [UIAction(title: "Disattivati", state: vm.subtitleTracks.contains { $0.isSelected } ? .off : .on) { _ in vm.selectSubtitle(nil) }]
@@ -1235,7 +1675,7 @@ private struct TVPlayerController: UIViewControllerRepresentable {
         children.append(UIMenu(title: "Sfondo del testo", options: .singleSelection, children: SubtitleChoices.backgrounds.map { b in
             UIAction(title: SubtitleChoices.backgroundName(b), state: st?.background == b ? .on : .off) { _ in vm.updateSubtitleStyle(background: b) }
         }))
-        return UIMenu(title: "Sottotitoli", image: UIImage(systemName: "captions.bubble"), children: children)
+        return UIMenu(title: PlayerAction.Kind.tracks.label, image: UIImage(systemName: PlayerAction.Kind.tracks.symbol), children: children)
     }
 }
 
@@ -1270,35 +1710,32 @@ final class ZapPlayerViewController: AVPlayerViewController {
 /// Audio / subtitle delay on tvOS (Android DelayDialog values).
 private struct TVSyncPanel: View {
     @Bindable var vm: PlayerViewModel
+    let onDone: () -> Void
+
     var body: some View {
         VStack(spacing: 40) {
-            DelayDialog(title: "Sincronizzazione audio", valueMs: vm.audioDelayMs, step: 50, onChange: { vm.setAudioDelay($0) }) { vm.showSyncPanel = false }
+            DelayDialog(title: "Sincronizzazione audio", valueMs: vm.audioDelayMs, step: 50, onChange: { vm.setAudioDelay($0) }, onDismiss: onDone)
             if !vm.subtitleTracks.isEmpty {
-                DelayDialog(title: "Ritardo sottotitoli", valueMs: vm.subtitleDelayMs, step: 100, onChange: { vm.setSubtitleDelay($0) }) { vm.showSyncPanel = false }
+                DelayDialog(title: "Ritardo sottotitoli", valueMs: vm.subtitleDelayMs, step: 100, onChange: { vm.setSubtitleDelay($0) }, onDismiss: onDone)
             }
         }
     }
 }
 
-/// Audio track on tvOS with the custom (VLC) player: same dialog as the iOS player.
-private struct TVAudioPanel: View {
-    @Bindable var vm: PlayerViewModel
-
-    var body: some View {
-        let tracks = vm.audioTracks
-        OptionsDialog(title: "Audio", options: tracks.map { ($0.name, $0.isSelected) },
-                      onSelect: { vm.selectAudio(tracks[$0]) }, onDismiss: { vm.showAudioPanel = false })
-    }
-}
-
-/// Subtitle track and style on tvOS with the custom (VLC) player: same menu as the iOS player.
-private struct TVSubtitlePanel: View {
+/// "Audio e sottotitoli" on tvOS with the custom (VLC) player: the audio track, then the subtitle track and style.
+/// Same menu as the iOS player.
+private struct TVTracksPanel: View {
     @Bindable var vm: PlayerViewModel
     @State private var page: PlayerSheet = .text
 
     var body: some View {
         let close = { vm.showSubtitlePanel = false }
         switch page {
+        case .audio:
+            // The list can change while the dialog is open (tracks that show up late): select from the one shown.
+            let tracks = vm.audioTracks
+            OptionsDialog(title: "Audio", options: tracks.map { ($0.name, $0.isSelected) },
+                          onSelect: { vm.selectAudio(tracks[$0]); page = .text }, onDismiss: { page = .text })
         case .textTrack:
             OptionsDialog(title: "Sottotitoli",
                           options: [("Disattivati", !vm.subtitleTracks.contains { $0.isSelected })] + vm.subtitleTracks.map { ($0.name, $0.isSelected) },
@@ -1315,69 +1752,115 @@ private struct TVSubtitlePanel: View {
         default:
             let st = vm.subtitleStyle
             let current = vm.subtitleTracks.first { $0.isSelected }?.name ?? "Disattivati"
+            // A choice with several audio tracks, otherwise just which one it is.
+            let audio = vm.audioTracks.first { $0.isSelected } ?? vm.audioTracks.first
             let entries: [(String, PlayerSheet?)] =
-                (vm.subtitleTracks.isEmpty ? [("Nessun sottotitolo in questo contenuto", nil)] : [("Lingua sottotitoli: \(current)", .textTrack)])
+                (audio.map { [("Audio: \($0.name)", vm.audioTracks.count > 1 ? PlayerSheet.audio : nil)] } ?? [])
+                + (vm.subtitleTracks.isEmpty ? [("Nessun sottotitolo in questo contenuto", nil)] : [("Lingua sottotitoli: \(current)", .textTrack)])
                 + [("Dimensione: \(Int((st?.scale ?? 1) * 100))%", .subSize),
                    ("Colore: \(SubtitleChoices.colorName(st?.color ?? .white))", .subColor),
                    ("Sfondo del testo: \(SubtitleChoices.backgroundName(st?.background ?? .none))", .subBackground)]
-            MenuDialog(title: "Sottotitoli", items: entries.map(\.0), onSelect: { i in if let next = entries[i].1 { page = next } }, onDismiss: close)
+            MenuDialog(title: PlayerAction.Kind.tracks.label, items: entries.map(\.0), onSelect: { i in if let next = entries[i].1 { page = next } }, onDismiss: close)
         }
     }
 }
 
-/// Remote-friendly controls for the VLC engine (Android TV overlay layout).
+/// "Altro" on tvOS with the custom (VLC) player: what the sync and statistics buttons of its row used to open,
+/// plus the sleep timer and the connection test (which only Apple's player had). Same menu as the iOS player.
+private struct TVMorePanel: View {
+    @Bindable var vm: PlayerViewModel
+    let diagnose: () -> Void
+    @State private var page: PlayerSheet = .menu
+
+    var body: some View {
+        let close = { vm.showMorePanel = false }
+        switch page {
+        case .sleep:
+            let choices = SleepChoice.allCases.filter { $0 != .programEnd || vm.canSleepAtProgramEnd }
+            OptionsDialog(title: vm.sleepRemainingText ?? "Timer di spegnimento",
+                          options: choices.map { ($0.title, $0 == .off && vm.sleepRemainingText == nil) },
+                          onSelect: { choices[$0].apply(to: vm) }, onDismiss: close)
+        case .audioSync:
+            TVSyncPanel(vm: vm, onDone: close)
+        default:
+            let entries: [(String, PlayerSheet?)] = [("Timer di spegnimento", .sleep), ("Sincronizzazione audio", .audioSync),
+                                                     ("Statistiche: \(vm.showStats ? "ON" : "OFF")", nil), ("Perché si blocca?", nil)]
+            MenuDialog(title: PlayerAction.Kind.more.label, items: entries.map(\.0), onSelect: { i in
+                let (label, next) = entries[i]
+                if let next {
+                    page = next
+                } else if label.hasPrefix("Statistiche") {
+                    vm.showStats.toggle()
+                    close()
+                } else {
+                    close()
+                    // This panel is a sheet over the player: the player closes (and the connection test opens)
+                    // once the sheet is gone, not while it is still going away.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(600))
+                        diagnose()
+                    }
+                }
+            }, onDismiss: close)
+        }
+    }
+}
+
+/// What can hold the focus by name in the custom player: the others are reached from these with the remote.
+private enum TVPlayerFocus: Hashable {
+    case seekBar, play
+}
+
+/// Remote-friendly controls for the VLC engine, arranged as on iPhone / iPad: title and subtitle at the top left,
+/// −10 s / play-pause / +10 s, the seek bar (live: the programme on air) and under it one row of labelled actions.
 private struct TVCustomPlayer: View {
     @Bindable var vm: PlayerViewModel
     let engine: PlayerEngine
     let close: () -> Void
     @State private var holdScrub = TVHoldScrubber()
-    @FocusState private var seekBarFocused: Bool
+    @FocusState private var focus: TVPlayerFocus?
+    /// Why an action that is always in its place can't be used now (the speed, with this player), shown for 4 s.
+    @State private var hint: String?
+
+    private var canSeek: Bool { !vm.isLive && vm.duration > 0 }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             EngineView(engine: engine).id(vm.engineGeneration).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 18) {
-                Text(vm.title).font(AppFont.titleLarge).foregroundStyle(.white)
-                if !vm.isLive && vm.duration > 0 {
-                    TVSeekBar(vm: vm, scrubber: holdScrub, focus: $seekBarFocused)
-                }
-                HStack(spacing: 30) {
-                    if vm.isLive {
-                        RoundIconButton(symbol: "chevron.up", label: "Canale successivo", size: 76, tint: .white) { vm.zap(1) }
-                        playPause
-                        RoundIconButton(symbol: "chevron.down", label: "Canale precedente", size: 76, tint: .white) { vm.zap(-1) }
-                        RoundIconButton(symbol: "list.bullet", label: "Canali", size: 76, tint: .white) { vm.showChannelList = true }
-                    } else {
-                        // Focus order left → right: previous episode, −10, play/pause, +10, next episode.
-                        if vm.isEpisode {
-                            EpisodeStepButton(forward: false, size: 76, enabled: vm.previousEpisode != nil) { vm.playPreviousEpisode() }
-                        }
-                        RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 76, tint: .white) { vm.seek(by: -10) }
-                        playPause
-                        RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 76, tint: .white) { vm.seek(by: 10) }
-                        if vm.isEpisode {
-                            EpisodeStepButton(forward: true, size: 76, enabled: vm.nextEpisode != nil) { vm.playNextEpisode() }
-                        }
-                    }
-                    if vm.audioTracks.count > 1 {
-                        RoundIconButton(symbol: "music.note", label: "Audio", size: 76, tint: .white) { vm.showAudioPanel = true }
-                    }
-                    RoundIconButton(symbol: "captions.bubble", label: "Sottotitoli", size: 76, tint: .white) { vm.showSubtitlePanel = true }
-                    RoundIconButton(symbol: "waveform", label: "Sincronizzazione audio", size: 76, tint: .white) { vm.showSyncPanel = true }
-                    RoundIconButton(symbol: "chart.bar.xaxis", label: "Statistiche", size: 76, tint: .white) { vm.showStats.toggle() }
-                    RoundIconButton(symbol: "xmark", label: "Chiudi", size: 76, tint: .white, action: close)
+            // Not under the next-episode prompt ("Prossimo episodio tra N s"): it sat on the row of actions, and
+            // its two buttons are what the remote should reach then.
+            if vm.nextEpisodeCountdown == nil {
+                VStack(spacing: 0) {
+                    top
+                    Spacer(minLength: 0)
+                    bottom
                 }
             }
-            .padding(60)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            if let text = hint {
+                PlayerNotice(text: text)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 170)
+                    .task(id: text) {
+                        try? await Task.sleep(for: .seconds(4))
+                        if hint == text { hint = nil }
+                    }
+            }
         }
-        // VOD: the seek bar has the first focus, as in the system player (held arrows scrub at once).
-        .defaultFocus($seekBarFocused, true)
-        // Another episode: focus back on the seek bar. The episode button just pressed can turn disabled (first / last
+        // VOD: the seek bar has the first focus, as in the system player (held arrows scrub at once). Live, or a
+        // video whose length isn't known yet: play / pause.
+        .defaultFocus($focus, canSeek ? .seekBar : .play)
+        // The length arrives a moment after the player opens: the focus still on play / pause goes to the seek bar.
+        .onChange(of: canSeek) { _, seekable in
+            if seekable, focus == .play { focus = .seekBar }
+        }
+        // Another episode: focus back on the seek bar. "Prossimo episodio" just pressed can turn disabled (last
         // episode) and a disabled button must not keep the focus.
         .onChange(of: "\(vm.previousEpisode?.id ?? "-")|\(vm.nextEpisode?.id ?? "-")") { _, _ in
-            if !vm.isLive && vm.duration > 0 { seekBarFocused = true }
+            focus = canSeek ? .seekBar : .play
+        }
+        // The prompt is gone ("Annulla"): the controls are back, and the focus with them.
+        .onChange(of: vm.nextEpisodeCountdown == nil) { _, controlsBack in
+            if controlsBack { focus = canSeek ? .seekBar : .play }
         }
         .onPlayPauseCommand { vm.togglePlay() }
         .onMoveCommand { direction in
@@ -1393,13 +1876,109 @@ private struct TVCustomPlayer: View {
         .onExitCommand(perform: close)
     }
 
-    @ViewBuilder private var playPause: some View {
-        if vm.spinnerVisible {
-            ProgressView().controlSize(.large).tint(Theme.primary).frame(width: 76, height: 76)
-        } else {
-            RoundIconButton(symbol: vm.isPlaying ? "pause.fill" : "play.fill", label: "Riproduci", size: 76,
-                            background: .white.opacity(0.16), tint: .white) { vm.togglePlay() }
+    /// VOD: "Indietro" and the title. Live: the title only. The remote's up / down change channel there (every
+    /// press, also one that moves the focus), so a live channel has a single row to focus, the one at the bottom;
+    /// Menu / Back on the remote closes the player, as everywhere on Apple TV.
+    private var top: some View {
+        HStack(spacing: 24) {
+            if !vm.isLive {
+                RoundIconButton(symbol: "arrow.left", label: "Indietro", size: 76, tint: .white, action: close)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(vm.title).font(AppFont.titleLarge).foregroundStyle(.white).lineLimit(1)
+                if let sub = vm.subtitle, !sub.isEmpty {
+                    Text(sub).font(AppFont.bodyLarge).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 60).padding(.top, 20).padding(.bottom, 70)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .focusSection()
+    }
+
+    private var bottom: some View {
+        VStack(spacing: 22) {
+            if vm.isLive {
+                LiveProgramInfo(vm: vm)
+            } else {
+                // −10 s, play / pause, +10 s. Previous / next episode are "Episodi" and "Prossimo episodio" below.
+                HStack(spacing: 40) {
+                    RoundIconButton(symbol: "gobackward.10", label: "Indietro 10 secondi", size: 76, tint: .white) { vm.seek(by: -10) }
+                    playPause
+                    RoundIconButton(symbol: "goforward.10", label: "Avanti 10 secondi", size: 76, tint: .white) { vm.seek(by: 10) }
+                }
+                .frame(maxWidth: .infinity)
+                .focusSection()
+                if canSeek {
+                    TVSeekBar(vm: vm, scrubber: holdScrub, focus: $focus)
+                }
+            }
+            HStack(spacing: 14) {
+                if vm.isLive { playPause }
+                ForEach(actions) { TVActionButton(action: $0) }
+            }
+            .frame(maxWidth: .infinity)
+            .focusSection()
+        }
+        .padding(60)
+        .frame(maxWidth: .infinity)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+    }
+
+    /// Always there (loading is the spinner in the middle of the screen): the focus never loses its button.
+    private var playPause: some View {
+        RoundIconButton(symbol: vm.isPlaying ? "pause.fill" : "play.fill", label: vm.isPlaying ? "Pausa" : "Riproduci", size: 76,
+                        background: .white.opacity(0.16), tint: .white) { vm.togglePlay() }
+            .focused($focus, equals: .play)
+    }
+
+    /// The same actions in the same order as on iPhone / iPad.
+    private var actions: [PlayerAction] {
+        let tracks = PlayerAction(.tracks) { vm.showSubtitlePanel = true }
+        let more = PlayerAction(.more) { vm.showMorePanel = true }
+        if vm.isLive {
+            var list = [PlayerAction(.channels, enabled: vm.zapList.count > 1) { vm.showChannelList = true }]
+            if vm.lastChannelName != nil {
+                list.append(PlayerAction(.lastChannel) { vm.back() })
+            }
+            return list + [tracks, more]
+        }
+        // The speed is AVPlayer's: this player has the action in its place, dimmed, and says so.
+        var list = [PlayerAction(.speed, label: PlayerAction.speedLabel(1), dimmed: true) {
+            hint = "La velocità non è disponibile per questo formato video"
+        }]
+        if vm.isEpisode {
+            list.append(PlayerAction(.episodes) { vm.showEpisodesPanel = true })
+        }
+        list += [tracks, more]
+        if vm.isEpisode {
+            list.append(PlayerAction(.next, enabled: vm.nextEpisode != nil) { vm.playNextEpisode() })
+        }
+        return list
+    }
+}
+
+/// One action of the Apple TV player's row: icon and name, focusable. Not usable now: dimmed, and the focus skips it.
+private struct TVActionButton: View {
+    let action: PlayerAction
+
+    var body: some View {
+        Button(action: action.action) {
+            HStack(spacing: 14) {
+                Image(systemName: action.symbol).font(.system(size: 30, weight: .semibold))
+                Text(action.label).font(AppFont.titleMedium).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.vertical, 18).padding(.horizontal, 26)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(radius: 22, scale: 1.06))
+        .disabled(!action.enabled)
+        .opacity(action.enabled && !action.dimmed ? 1 : 0.38)
+        .accessibilityLabel(action.label)
     }
 }
 #endif

@@ -22,6 +22,10 @@ export class Html5Engine implements PlayerEngine {
   private textIndex: number | null = null;
   private cueTrack: any = null;
   private onCue: (() => void) | null = null;
+  /** <video>.playbackRate: the sound keeps its pitch. Same choices as the Android app. */
+  readonly speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
+  private rate = 1;
+  private live = false;
 
   constructor(cb: EngineCallbacks, host: HTMLElement) {
     this.cb = cb;
@@ -38,6 +42,7 @@ export class Html5Engine implements PlayerEngine {
     const v = this.video;
     this.buffering = true;
     this.textIndex = null;
+    this.live = stream.isLive;
     let started = false;
     v.onwaiting = () => { if (g === this.gen) { this.buffering = true; this.cb.onBuffering(true); } };
     v.onplaying = () => {
@@ -58,6 +63,7 @@ export class Html5Engine implements PlayerEngine {
     v.onloadedmetadata = () => {
       if (g !== this.gen) return;
       if (startMs > 1000 && !stream.isLive) v.currentTime = startMs / 1000;
+      this.applyRate(); // a new source starts again at 1x
       this.cb.onReady();
     };
     this.openTimer = window.setTimeout(() => {
@@ -163,6 +169,25 @@ export class Html5Engine implements PlayerEngine {
   }
 
   setAspect(mode: number): void { this.video.style.objectFit = mode === 1 ? 'fill' : mode === 2 ? 'cover' : 'contain'; }
+
+  get speed(): number { return this.rate; }
+
+  setSpeed(rate: number): boolean {
+    const before = this.rate;
+    this.rate = rate;
+    if (this.applyRate()) return true;
+    this.rate = before;
+    this.applyRate();
+    return false;
+  }
+
+  /** Sets the wanted speed on the element (1 for live) and reads it back: a TV that can't do it keeps its own. */
+  private applyRate(): boolean {
+    const v = this.video;
+    const want = this.live ? 1 : this.rate;
+    try { v.playbackRate = want; } catch { /* not supported */ }
+    return Math.abs(v.playbackRate - want) < 0.01;
+  }
 
   stats(): string[] {
     const v = this.video;

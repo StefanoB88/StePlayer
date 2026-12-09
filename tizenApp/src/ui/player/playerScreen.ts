@@ -332,6 +332,7 @@ export function playerScreen(initial: PlayRequest): Screen {
   let topZone: ElementsZone | null = null;
   let centerZone: ElementsZone | null = null;
   let seekZone: Zone | null = null;
+  let actionsZone: ElementsZone | null = null;
   let playBtn: HTMLElement | null = null;
   let seekFill: HTMLElement | null = null;
   let seekThumb: HTMLElement | null = null;
@@ -368,7 +369,11 @@ export function playerScreen(initial: PlayRequest): Screen {
 
   function renderControls(): void {
     if (!controlsVisible) { updateScope(); return; }
-    const focusedTop = topZone && scope.current === topZone ? topZone.current?.getAttribute('data-id') : null;
+    // What had the focus, to give it back after the rebuild (a button by its id, or the seek bar).
+    const focusedIn = scope.current && (scope.current === topZone || scope.current === actionsZone) ? scope.current as ElementsZone : null;
+    const focusedId = focusedIn && focusedIn.current ? focusedIn.current.getAttribute('data-id') : null;
+    const focusedActions = !!focusedIn && focusedIn === actionsZone;
+    const focusedSeek = !!seekZone && scope.current === seekZone;
     clear(controls);
     const icn = (name: string, label: string, onClick: () => void, id: string) => {
       const b = h('div', { class: 'iconbtn s110', 'data-focus': true, 'data-id': id, title: label, style: 'color:#fff' }, icon(name, 48));
@@ -379,14 +384,9 @@ export function playerScreen(initial: PlayRequest): Screen {
     const titles = h('div', { class: 'col grow', style: 'margin-left:16px;min-width:0' },
       h('div', { class: 't-title-l ellipsis', style: 'color:#fff' }, title()),
       subtitle() ? h('div', { class: 't-body-m ellipsis', style: 'color:rgba(255,255,255,0.75)' }, subtitle() || '') : null);
+    // Top: leaving and the title only. A TV has no button that acts on the screen itself (cast, picture in picture,
+    // lock), so the right side stays empty; everything else is in the row of named actions at the bottom.
     const top = h('div', { class: 'row p-top' }, back, titles);
-    if (isLive() && zapper && zapper.lastChannel) top.appendChild(icn('history', t('Ultimo canale'), () => lastChannel(), 'last'));
-    if (isLive() && req.kind === 'live' && req.list.length > 1) top.appendChild(icn('list', t('Canali'), () => openDrawer(), 'list'));
-    if (distinctTracks(engine.audioTracks(), engine.selectedAudio).length > 1) top.appendChild(icn('audiotrack', t('Audio'), () => audioDialog(), 'audio'));
-    // Always visible: style and track choice even when the stream has no subtitles (or they load late).
-    top.appendChild(icn('closed_caption', t('Sottotitoli'), () => textDialog(), 'text'));
-    top.appendChild(icn('aspect_ratio', t('Formato'), () => aspectDialog(), 'aspect'));
-    top.appendChild(icn('tune', t('Opzioni'), () => menu(), 'menu'));
 
     playBtn = h('div', { class: 'iconbtn s110', 'data-focus': true, 'data-default': true, style: 'width:152px;height:152px;color:#fff;background:rgba(255,255,255,0.16)' });
     playBtn.addEventListener('click', () => { if (!buffering) togglePlay(); armHide(); });
@@ -426,18 +426,49 @@ export function playerScreen(initial: PlayRequest): Screen {
       });
       timeLeft = h('div', { class: 't-label-l', style: 'color:#fff' });
       timeRight = h('div', { class: 't-label-l', style: 'color:rgba(255,255,255,0.7)' });
-      bottom.append(track, h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' }, timeLeft, timeRight));
+      // The bar in a box of its own: its zone must not see the action buttons below.
+      bottom.append(h('div', null, track), h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' }, timeLeft, timeRight));
       seekZone = seekBarZone(track);
       updateSeek();
     }
+    // Named actions (icon + text) under the seek bar / the programme: ◀ ▶ move along the row, ▲ goes back up.
+    const actionRow = h('div', { class: 'p-actions' });
+    for (const a of playerActions()) {
+      const b = h('div', { class: 'p-action s105', 'data-focus': true, 'data-id': a.id, 'data-disabled': a.enabled === false ? true : null }, icon(a.icon, 44), h('span', null, a.label));
+      b.addEventListener('click', () => { if (b.hasAttribute('data-disabled')) return; a.run(); armHide(); });
+      actionRow.appendChild(b);
+    }
+    bottom.appendChild(actionRow);
     controls.append(h('div', { class: 'p-scrim-top' }), h('div', { class: 'p-scrim-bottom' }), top, center, bottom);
     topZone = new ElementsZone(top, { only: 'x' });
     centerZone = new ElementsZone(center, { only: 'x' });
+    actionsZone = new ElementsZone(actionRow, { only: 'x' });
+    // By geometry ▲ from an action at the side of the row would jump to the top bar, and ▼ from "back" to the seek bar.
+    actionsZone.neighbors = { up: () => (seekZone && seekZone.canFocus() ? seekZone : centerZone) };
+    topZone.neighbors = { down: () => centerZone };
     updateScope();
-    if (focusedTop && topZone) {
-      const e = top.querySelector(`[data-id="${focusedTop}"]`) as HTMLElement | null;
-      if (e) { scope.focus(topZone); topZone.focusElement(e); }
+    const zone = focusedActions ? actionsZone : topZone;
+    const e = focusedId ? zone.el.querySelector(`[data-id="${focusedId}"]`) as HTMLElement | null : null;
+    if (e && !e.hasAttribute('data-disabled')) { scope.focus(zone); zone.focusElement(e); }
+    else if (focusedSeek && seekZone) scope.focus(seekZone);
+  }
+
+  /** The bottom row, by kind of content. Each TV shows only what its player can really do. */
+  function playerActions(): { id: string; icon: string; label: string; enabled?: boolean; run: () => void }[] {
+    const out: { id: string; icon: string; label: string; enabled?: boolean; run: () => void }[] = [];
+    if (isLive()) {
+      if (req.kind === 'live' && req.list.length > 1) out.push({ id: 'list', icon: 'list', label: t('Canali'), run: () => openDrawer() });
+      if (zapper && zapper.lastChannel) out.push({ id: 'last', icon: 'history', label: t('Ultimo canale'), run: () => lastChannel() });
+    } else {
+      if (engine.speeds.length > 1) out.push({ id: 'speed', icon: 'speed', label: t('Velocità ({v})', { v: speedLabel(engine.speed) }), run: () => speedDialog() });
+      // The whole series in order: also the way back to the previous episodes.
+      if (req.kind === 'episode') out.push({ id: 'episodes', icon: 'video_library', label: t('Episodi'), enabled: req.episodes.length > 1, run: () => episodesDialog() });
     }
+    // Always there: style and track choice even when the stream has no subtitles (or they load late).
+    out.push({ id: 'text', icon: 'subtitles', label: t('Audio e sottotitoli'), run: () => textDialog() });
+    out.push({ id: 'menu', icon: 'more_horiz', label: t('Altro'), run: () => menu() });
+    if (req.kind === 'episode') out.push({ id: 'next', icon: 'skip_next', label: t('Prossimo episodio'), enabled: !!nextEpisode(), run: () => playNextEpisode(false) });
+    return out;
   }
 
   function seekBtn(name: string, label: string, delta: number): HTMLElement {
@@ -523,6 +554,7 @@ export function playerScreen(initial: PlayRequest): Screen {
         if (topZone) zones.push(topZone);
         if (centerZone) zones.push(centerZone);
         if (seekZone) zones.push(seekZone);
+        if (actionsZone) zones.push(actionsZone);
       }
     }
     scope.zones = zones.filter(Boolean);
@@ -546,7 +578,7 @@ export function playerScreen(initial: PlayRequest): Screen {
     else {
       if (nextCountdown != null && nextZone) zones.push(nextZone);
       if (sleepZone && sessionState.kind === 'sleep') zones.push(sleepZone);
-      if (controlsVisible) { if (topZone) zones.push(topZone); if (centerZone) zones.push(centerZone); if (seekZone) zones.push(seekZone); }
+      if (controlsVisible) { if (topZone) zones.push(topZone); if (centerZone) zones.push(centerZone); if (seekZone) zones.push(seekZone); if (actionsZone) zones.push(actionsZone); }
     }
     scope.zones = zones;
   }
@@ -560,23 +592,30 @@ export function playerScreen(initial: PlayRequest): Screen {
   function audioDialog(): void {
     const sel = engine.selectedAudio;
     const tracks = distinctTracks(engine.audioTracks(), sel);
-    optionsDialog(t('Audio'), tracks.map((tr, i) => ({ label: core.tracks.displayName(asInfo(tr), i), checked: tr.index === sel })), (i) => engine.selectAudio(tracks[i].index));
+    optionsDialog(t('Audio'), tracks.map((tr, i) => ({ label: core.tracks.displayName(asInfo(tr), i), checked: tr.index === sel })), (i) => { engine.selectAudio(tracks[i].index); textDialog(); });
   }
-  /** Subtitles menu: track (when the stream has some) and style, applied live and saved as the default. */
+  /** "Audio e sottotitoli": the audio track (when there is more than one), the subtitle track (when the stream has
+   *  some) and the subtitle style, applied live and saved as the default. Each choice comes back to this menu. */
+  let textMenuIndex = 0;
   function textDialog(): void {
     const sel = engine.selectedText;
     const tracks = distinctTracks(engine.textTracks(), sel);
     const st = settings ? settings.subtitleStyle : null;
     const current = tracks.find((tr) => tr.index === sel);
-    const entries: [string, () => void][] = [
+    const audioSel = engine.selectedAudio;
+    const audio = distinctTracks(engine.audioTracks(), audioSel);
+    const audioCurrent = audio.find((tr) => tr.index === audioSel);
+    const entries: [string, () => void][] = [];
+    if (audio.length > 1) entries.push([t('Audio: {name}', { name: audioCurrent ? core.tracks.displayName(asInfo(audioCurrent), audio.indexOf(audioCurrent)) : '—' }), () => audioDialog()]);
+    entries.push(
       tracks.length
         ? [t('Lingua sottotitoli: {name}', { name: current ? core.tracks.displayName(asInfo(current), tracks.indexOf(current)) : t('Disattivati') }), () => trackDialog()]
         : [t('Nessun sottotitolo in questo contenuto'), () => textDialog()],
       [t('Dimensione: {value}', { value: `${Math.round((st ? st.scale : 1) * 100)}%` }), () => choiceDialog(t('Dimensione'), SUB_SCALES.map((v) => [`${Math.round(v * 100)}%`, v] as [string, number]), st ? st.scale : 1, (v) => setStyle({ scale: v }))],
       [t('Colore: {value}', { value: SUB_COLORS.find((c) => c[1] === (st ? st.color : 'WHITE'))![0] }), () => choiceDialog(t('Colore'), SUB_COLORS, st ? st.color : 'WHITE', (v) => setStyle({ color: v }))],
       [t('Sfondo del testo: {value}', { value: SUB_BACKGROUNDS.find((b) => b[1] === (st ? st.background : 'NONE'))![0] }), () => choiceDialog(t('Sfondo del testo'), SUB_BACKGROUNDS, st ? st.background : 'NONE', (v) => setStyle({ background: v }))],
-    ];
-    menuDialog(t('Sottotitoli'), entries.map((e) => e[0]), (i) => entries[i][1]());
+    );
+    menuDialog(t('Audio e sottotitoli'), entries.map((e) => e[0]), (i) => { textMenuIndex = i; entries[i][1](); }, Math.min(textMenuIndex, entries.length - 1));
   }
   function trackDialog(): void {
     const sel = engine.selectedText;
@@ -596,13 +635,34 @@ export function playerScreen(initial: PlayRequest): Screen {
       aspect = i; prefs.set('aspect', String(i)); engine.setAspect(i);
     });
   }
+  /** "Altro": everything that is not speed, episodes, audio or subtitles. */
   function menu(): void {
     const entries: [string, () => void][] = [
+      [t('Formato'), () => aspectDialog()],
       [sleepLabel(), () => sleepDialog()],
       [statsVisible ? t('Statistiche: ON') : t('Statistiche: OFF'), () => { statsVisible = !statsVisible; renderStats(); }],
       [t('Perché si blocca?'), () => whyStalls()],
     ];
-    menuDialog(t('Opzioni'), entries.map((e) => e[0]), (i) => entries[i][1]());
+    menuDialog(t('Altro'), entries.map((e) => e[0]), (i) => entries[i][1]());
+  }
+  /** "1x", "1.5x", "0.75x". */
+  function speedLabel(v: number): string { return `${v}x`; }
+  function speedDialog(): void {
+    const speeds = engine.speeds;
+    optionsDialog(t('Velocità'), speeds.map((v) => ({ label: v === 1 ? t('Normale') : speedLabel(v), checked: v === engine.speed })), (i) => {
+      if (!engine.setSpeed(speeds[i])) app().toast(t('Questo televisore non può riprodurre a questa velocità'));
+      renderControls(); // the speed is written on the button
+    });
+  }
+  function episodeLabel(e: Episode): string { return e.season > 0 ? `S${e.season} E${e.number} · ${e.title}` : e.title; }
+  /** Every episode of the series in order, the one playing marked and focused. */
+  function episodesDialog(): void {
+    if (req.kind !== 'episode') return;
+    const all = req.episodes;
+    const playing = req.episode.id;
+    optionsDialog(t('Episodi'), all.map((e) => ({ label: episodeLabel(e), checked: e.id === playing })), (i) => {
+      if (all[i].id !== playing) switchEpisode(all[i], false, true);
+    });
   }
   function sleepLabel(): string {
     const rem = sessionTimer ? sessionTimer.sleepRemainingMs(Date.now()) : null;
@@ -829,12 +889,19 @@ export function playerScreen(initial: PlayRequest): Screen {
     if (!had) scope.focus(nextZone);
     else scope.focus(nextZone);
   }
-  function playNextEpisode(): void {
+  /** From the prompt and at the end of an episode the one left is marked as watched; from the "Prossimo episodio"
+   *  button (any moment) its position is saved as it is. The next one starts from the beginning. */
+  function playNextEpisode(finished = true): void {
     const ep = nextEpisode();
-    if (!ep || req.kind !== 'episode') return;
-    saveProgress(true);
+    if (ep) switchEpisode(ep, finished, false);
+  }
+  /** Leaves the episode (progress saved) and opens `ep`: from the beginning, or where it was left (`resume`). */
+  function switchEpisode(ep: Episode, finished: boolean, resume: boolean): void {
+    if (req.kind !== 'episode') return;
+    saveProgress(finished);
+    engine.stop(); // position back to 0: start() must not save the old position under the new episode
     req = { ...req, episode: ep, startMs: 0 };
-    resumeAt = null;
+    resumeAt = resume ? null : 0;
     nextCountdown = null;
     renderNext();
     retry.reset();

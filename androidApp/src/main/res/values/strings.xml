@@ -196,6 +196,13 @@
     <string name="aspect_zoom">Zoom</string>
     <string name="speed">Velocità</string>
     <string name="next_episode">Prossimo episodio</string>
+    <string name="speed_value">Velocità (%1$s)</string>
+    <string name="audio_and_subtitles">Audio e sottotitoli</string>
+    <string name="more">Altro</string>
+    <string name="cast">Trasmetti a un altro schermo</string>
+    <string name="lock_controls">Blocca i comandi</string>
+    <string name="unlock_controls">Sblocca i comandi</string>
+    <string name="tap_to_unlock">Tocca per sbloccare</string>
     <string name="previous_episode_button">Episodio precedente</string>
     <string name="next_episode_button">Episodio successivo</string>
     <string name="remove_continue">Rimuovi da Continua a guardare</string>

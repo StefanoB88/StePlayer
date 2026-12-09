@@ -250,18 +250,24 @@ body.video-mode #avplayer { display: block; }
 .p-center { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 3; }
 .p-controls { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; z-index: 4; }
 .p-scrim-top { position: absolute; left: 0; top: 0; right: 0; height: 280px; background: linear-gradient(rgba(0,0,0,0.75), transparent); }
-.p-scrim-bottom { position: absolute; left: 0; bottom: 0; right: 0; height: 360px; background: linear-gradient(transparent, rgba(0,0,0,0.85)); }
+.p-scrim-bottom { position: absolute; left: 0; bottom: 0; right: 0; height: 460px; background: linear-gradient(transparent, rgba(0,0,0,0.85)); }
 .p-top { position: absolute; left: 0; top: 0; right: 0; padding: 44px 64px 28px; }
 .p-top .iconbtn { margin-left: 8px; }
 .p-transport { position: absolute; left: 50%; top: 50%; -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%); }
 .p-transport > * { margin: 0 28px; }
-.p-bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 36px 80px 56px; }
+.p-bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 36px 80px 64px; }
 .p-seek { position: relative; height: 48px; display: flex; align-items: center; border-radius: 999px; }
 .p-seek-track { position: relative; width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.25); overflow: hidden; }
 .p-seek-fill { height: 100%; background: var(--accent); border-radius: 999px; }
 .p-seek-thumb { position: absolute; top: 4px; width: 8px; height: 40px; margin-left: -4px; border-radius: 4px; background: #fff; }
 .p-seek.focused .p-seek-thumb { width: 12px; margin-left: -6px; box-shadow: 0 0 0 4px rgba(255, 162, 31, 0.6); }
 .p-seek::after { left: -12px; right: -12px; top: -4px; bottom: -4px; }
+/* Named actions under the seek bar / the programme (Android ActionRow): icon + text, spread over the width. */
+.p-actions { display: flex; flex-direction: row; justify-content: space-around; align-items: center; margin-top: 20px; }
+.p-action { display: flex; flex-direction: row; align-items: center; flex: 0 0 auto; padding: 18px 28px; border-radius: 24px;
+  color: #fff; font-size: 28px; line-height: 36px; font-weight: 600; white-space: nowrap; }
+.p-action .icon { margin-right: 16px; }
+.p-action[data-disabled] { opacity: 0.35; }
 .p-zap { position: absolute; left: 50%; bottom: 64px; width: 1440px; margin-left: -720px; border-radius: 36px; background: rgba(20,24,33,0.92);
   padding: 28px; display: flex; align-items: center; z-index: 4; }
 .p-number { position: absolute; right: 56px; top: 56px; border-radius: 32px; background: rgba(20,24,33,0.92); padding: 24px 44px; color: var(--accent2); font-size: 68px; line-height: 80px; font-weight: 800; z-index: 6; }
@@ -273,6 +279,9 @@ body.video-mode #avplayer { display: block; }
 .p-next { position: absolute; right: 56px; bottom: 56px; width: 680px; border-radius: 36px; background: rgba(20,24,33,0.95); padding: 32px; z-index: 6; }
 .p-sleep { position: absolute; left: 64px; bottom: 64px; border-radius: 32px; background: rgba(20,24,33,0.95); padding: 20px 32px; display: flex; align-items: center; z-index: 6; }
 .p-subs { position: absolute; left: 160px; right: 160px; bottom: 86px; text-align: center; z-index: 2; pointer-events: none; }
+/* With the controls up, the next-episode prompt and the sleep notice sit above the row of actions (they cover the
+   end of the seek bar, as they always did, not the actions). */
+.p-controls:not(.hidden) ~ .p-next, .p-controls:not(.hidden) ~ .p-sleep { bottom: 164px; }
 
 /* Poster focus: ring around the artwork only (Android focusHighlight on the image box). */
 .poster::after { display: none; }
@@ -306,3 +315,4 @@ html.r720 body { width: 1920px; height: 1080px; transform: scale(0.6666667); tra
 /* LG: the Magic Remote pointer must stay visible (Samsung TVs have no pointer, hence cursor:none above). */
 html.webos, html.webos body { cursor: default; }
 html.webos [data-focus], html.webos [data-vindex] { cursor: pointer; }
+html.webos [data-focus][data-disabled] { cursor: default; }

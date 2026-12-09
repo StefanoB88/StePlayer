@@ -57,10 +57,12 @@ final class PlayerViewModel {
     var subtitleDelayMs: Int64 = 0
     var delayNotice: String?
     var showSyncPanel = false
-    /// tvOS custom (VLC) player: subtitle track and style panel.
+    /// tvOS custom (VLC) player: "Audio e sottotitoli" (audio track, subtitle track and style).
     var showSubtitlePanel = false
-    /// tvOS custom (VLC) player: audio track panel.
-    var showAudioPanel = false
+    /// tvOS: the series' episode list ("Episodi").
+    var showEpisodesPanel = false
+    /// tvOS custom (VLC) player: "Altro" (sleep timer, sync, statistics, connection test).
+    var showMorePanel = false
     var showConnectionTest = false
     private(set) var settings: PlayerSettings?
 
@@ -101,6 +103,12 @@ final class PlayerViewModel {
     /// The film was paused when the app went to background: it comes back paused, not playing. Since the screen may
     /// now dim while paused, an auto-lock is enough to get here.
     @ObservationIgnored private var reopenPaused = false
+    #if os(iOS)
+    /// The app is in background with the stream still loaded and only paused (see `pauseForBackground`): whether
+    /// it plays on when the app is back, and since when it has been away.
+    @ObservationIgnored private var backgroundPause: (resume: Bool, since: Date)?
+    @ObservationIgnored private var backgroundCloseTask: Task<Void, Never>?
+    #endif
     /// "Annulla" on the next-episode prompt: declined for this episode (the tick used to bring the prompt back a
     /// second later, and the next episode started anyway).
     @ObservationIgnored private var nextEpisodeDeclined = false
@@ -213,6 +221,30 @@ final class PlayerViewModel {
     var isEpisode: Bool {
         if case .episode = item { return true }
         return false
+    }
+
+    /// Every episode of the series being played, in playing order (empty for anything else): the player's list.
+    var episodes: [Episode] { if case let .episode(_, _, all) = item { return all } else { return [] } }
+
+    var currentEpisodeId: String? { if case let .episode(_, e, _) = item { return e.id } else { return nil } }
+
+    #if os(iOS)
+    /// The episode is in its final part (shared rule: the last 5 %, between 30 s and 3 min) and another one follows:
+    /// the player offers "Prossimo episodio". Only an offer: nothing advances before the episode really ends.
+    var offersNextEpisode: Bool {
+        guard nextEpisode != nil, !itemEnded, nextEpisodeCountdown == nil, failure == nil, retryCountdown == nil, duration > 0 else { return false }
+        return EpisodeEnding.shared.offersNext(positionMs: Int64(currentTime * 1000), durationMs: Int64(duration * 1000))
+    }
+    #endif
+
+    /// Paused by the app going to background, not by the user: the engine's "paused" is neither followed as an
+    /// outside pause nor counted as a stall. Never on tvOS, where the background closes the stream.
+    private var pausedInBackground: Bool {
+        #if os(iOS)
+        return backgroundPause != nil
+        #else
+        return false
+        #endif
     }
 
     // MARK: Start / teardown
@@ -338,6 +370,17 @@ final class PlayerViewModel {
             + " lease=\(lease != nil) starting=\(isStarting) failure=\(failure?.title ?? "-") retry=\(retryCountdown.map(String.init) ?? "-")"
             + " next=\(nextEpisodeCountdown.map(String.init) ?? "-") declined=\(nextEpisodeDeclined) pip=\(pip)"
             + " awake=\(UIApplication.shared.isIdleTimerDisabled) closed=\(isClosed) dismiss=\(shouldDismiss) title=\(title)"
+            + " bgPaused=\(pausedInBackground) suspended=\(suspendedInBackground) offersNext=\(demoOffersNext) sub=\(subtitle ?? "-")"
+    }
+    #endif
+
+    #if DEBUG
+    private var demoOffersNext: Bool {
+        #if os(iOS)
+        return offersNextEpisode
+        #else
+        return false
+        #endif
     }
     #endif
 
@@ -423,7 +466,7 @@ final class PlayerViewModel {
     private func followExternalPlayPause(_ engine: PlayerEngine) {
         let intent = !userPaused && !systemPaused
         let disagrees = intent ? engine.isPaused : engine.isPlaying
-        guard disagrees, !isStarting, isStreaming, Date().timeIntervalSince(lastTransportAction) > 1.5 else {
+        guard disagrees, !pausedInBackground, !isStarting, isStreaming, Date().timeIntervalSince(lastTransportAction) > 1.5 else {
             externalChangeSince = nil
             return
         }
@@ -465,6 +508,11 @@ final class PlayerViewModel {
         spinnerTask?.cancel()
         timer?.invalidate()
         timer = nil
+        #if os(iOS)
+        backgroundCloseTask?.cancel()
+        backgroundCloseTask = nil
+        backgroundPause = nil
+        #endif
         teardown()
         lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
         lifecycleObservers = []
@@ -621,6 +669,15 @@ final class PlayerViewModel {
         // Rule: tear down and free the connection BEFORE anything else.
         let position = currentTime
         if !isLive && position > 1 { resumeAt = position }
+        #if os(iOS)
+        // The stream kept paused in background is gone (the server closed it): no retry from there, it would open
+        // and play a stream with the app in background. Closed as the background used to do; it reopens at the
+        // same position when the app is back.
+        if backgroundPause != nil {
+            closeStreamPausedInBackground("its engine failed")
+            return
+        }
+        #endif
         teardown()
         let token = startToken
 
@@ -752,6 +809,14 @@ final class PlayerViewModel {
         saveProgress(finished: true)
         itemEnded = true
         PlaybackErrorText.note("playback ended")
+        #if os(iOS)
+        // Picture in Picture has no room for the countdown prompt: the next episode follows at once, instead of
+        // 8 s of the last frame.
+        if nextEpisode != nil, !nextEpisodeDeclined, let av = engine as? AVPlayerEngine, av.isPictureInPictureActive {
+            playNextEpisode()
+            return
+        }
+        #endif
         if nextEpisode != nil, !nextEpisodeDeclined {
             startNextEpisodeCountdown()
         } else {
@@ -914,6 +979,15 @@ final class PlayerViewModel {
         switchEpisode(to: previous, finished: false)
     }
 
+    /// An episode chosen from the player's list. Like "Episodio precedente": the current one keeps its position (it
+    /// is not marked as watched, only "Prossimo episodio" does that) and the chosen one resumes where it was left.
+    func playEpisode(_ episode: Episode) {
+        guard episode.id != currentEpisodeId else { return }
+        countdownTask?.cancel()
+        nextEpisodeCountdown = nil
+        switchEpisode(to: episode, finished: false)
+    }
+
     private func switchEpisode(to episode: Episode, finished: Bool) {
         guard case let .episode(s, _, all) = item else { return }
         PlaybackErrorText.note("episode switch: \(episode.id) (finished current: \(finished))")
@@ -1021,7 +1095,7 @@ final class PlayerViewModel {
         if duration != d { duration = d }
 
         if streaming {
-            let wantsToPlay = !userPaused && !systemPaused && !scrubbing
+            let wantsToPlay = !userPaused && !systemPaused && !scrubbing && !pausedInBackground
             if watchdog.tick(nowMs: .nowMs, positionMs: Int64(currentTime * 1000), wantsToPlay: wantsToPlay) {
                 handleStall()
                 return
@@ -1044,7 +1118,10 @@ final class PlayerViewModel {
 
         // Also while paused (a stream is open and its connection held): the sleep timer and "Stai ancora
         // guardando?" used to stop counting, so a paused player stayed open, with the screen on, all night.
-        if streaming || engine.isPlaying || stillWatchingCountdown != nil || sleepWarning != nil {
+        // Not while paused in background: nobody is there to answer "Stai ancora guardando?", and a tick can run
+        // before `willEnterForeground` when the app wakes up after hours (it would close the player for inactivity).
+        // The sleep timer is checked again at the first tick after the return, as it was when the stream was closed.
+        if !pausedInBackground, streaming || engine.isPlaying || stillWatchingCountdown != nil || sleepWarning != nil {
             handleSession()
         }
         if showStats {
@@ -1057,9 +1134,14 @@ final class PlayerViewModel {
             saveProgress()
         }
         if !isLive && currentTime > 1 { resumeAt = currentTime }
+        // Apple TV: the countdown to the next episode starts 25 s before the end. iPhone / iPad: those last minutes
+        // only offer a "Prossimo episodio" button (`offersNextEpisode`), the countdown starts when the episode
+        // is really over (`handleEnded`).
+        #if os(tvOS)
         if nextEpisode != nil, !nextEpisodeDeclined, duration > 120, duration - currentTime < 25, nextEpisodeCountdown == nil, isPlaying {
             startNextEpisodeCountdown()
         }
+        #endif
         if isLive, let c = channel, let now = nowProgram, now.endAt < Int64.nowMs, Date().timeIntervalSince(lastEpgReload) > 30 {
             lastEpgReload = Date() // at most every 30 s while the guide has nothing newer
             Task { await loadEpg(for: c) }
@@ -1398,6 +1480,14 @@ final class PlayerViewModel {
         guard !isClosed else { return }
         #if os(iOS)
         if let av = engine as? AVPlayerEngine, av.isPictureInPictureActive || av.isExternalPlaybackActive { return }
+        // iPhone / iPad: a stream that is loaded stays loaded and is only paused.
+        if pauseForBackground() { return }
+        // The countdown at the end of an episode would open the next one with the app in background: it starts
+        // again when the app is back.
+        if nextEpisodeCountdown != nil {
+            countdownTask?.cancel()
+            nextEpisodeCountdown = nil
+        }
         #endif
         // No PiP/AirPlay: nobody is watching, free the connection.
         PlaybackErrorText.note("app in background: stream closed")
@@ -1411,6 +1501,79 @@ final class PlayerViewModel {
         suspendedInBackground = true
         holdBackgroundUntilStreamClosed()
     }
+
+    #if os(iOS)
+    /// App in background without Picture in Picture or AirPlay: playback is paused and the stream stays loaded, so
+    /// coming back continues from the same frame with no reload (it used to be closed and opened again). False
+    /// when there is nothing loaded to keep (still opening, waiting for a retry, an error or "busy" screen, the
+    /// episode already over): those go the old way.
+    private func pauseForBackground() -> Bool {
+        guard let engine, isStreaming, busy == nil, !itemEnded, !engine.hasFailed else { return false }
+        if scrubbing { endScrub(at: nil) } // never left silenced in preview mode
+        // The position of this very moment, not of the last tick: it is what gets saved and reopened.
+        if seekTarget == nil, engine.currentTime > 0 { currentTime = engine.currentTime }
+        saveProgress()
+        // If the paused stream doesn't survive (connection dropped while away), the retry reopens it here.
+        if !isLive && currentTime > 1 { resumeAt = currentTime }
+        backgroundPause = (resume: !userPaused && !systemPaused, since: Date())
+        // An automatic track selection still running could reopen the stream (another engine for the audio): it
+        // is done again when the app is back.
+        tracksTask?.cancel()
+        // AVPlayer pauses a video by itself in background, VLC plays on: both are paused here, on purpose.
+        engine.pause()
+        lastTransportAction = Date()
+        externalChangeSince = nil
+        watchdog.reset()
+        setBuffering(false)
+        let keepMs = BackgroundPause.shared.keepLoadedMs(isLive: isLive)
+        PlaybackErrorText.note("app in background: paused, stream kept loaded (up to \(keepMs / 1000) s)")
+        // Past the time the shared rule allows, the stream is closed. iOS normally suspends the app long before
+        // (nothing runs then): in that case `willEnterForeground` does it, on return.
+        backgroundCloseTask?.cancel()
+        backgroundCloseTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(keepMs))
+            guard !Task.isCancelled, let self, !self.isClosed else { return }
+            self.closeStreamPausedInBackground("away for more than \(keepMs / 1000) s")
+        }
+        return true
+    }
+
+    /// The stream paused in background can't stay loaded any longer (away too long, or its engine failed): closed
+    /// as the background always did, and `willEnterForeground` opens it again at the same position.
+    private func closeStreamPausedInBackground(_ why: String) {
+        guard let pause = backgroundPause else { return }
+        backgroundPause = nil
+        backgroundCloseTask?.cancel()
+        backgroundCloseTask = nil
+        PlaybackErrorText.note("stream paused in background closed: \(why)")
+        reopenPaused = !pause.resume && isVod
+        if !isLive && currentTime > 1 { resumeAt = currentTime }
+        cancelPendingRetry()
+        startToken += 1
+        teardown()
+        suspendedInBackground = true
+        holdBackgroundUntilStreamClosed()
+    }
+
+    /// Back in foreground with the stream still loaded: plays on from where it was paused (or stays paused, when
+    /// the user had paused it). Nothing is reloaded.
+    private func resumeAfterBackgroundPause(_ engine: PlayerEngine, play: Bool, awayMs: Int64) {
+        PlaybackErrorText.note("app back in foreground after \(awayMs / 1000) s: \(play ? "playing on" : "still paused"), stream not reloaded")
+        // Coming back is the user being there: the time away is not inactivity ("Stai ancora guardando?").
+        interaction()
+        // The position stood still on purpose: not a stall, not a pause from outside the app.
+        watchdog.reset()
+        lastTransportAction = Date()
+        externalChangeSince = nil
+        // Still interrupted (a phone call going on): the end of the interruption resumes it.
+        if play, !userPaused, !systemPaused {
+            try? AVAudioSession.sharedInstance().setActive(true) // the system deactivates it while the app is suspended
+            engine.play()
+        }
+        tracksChanged()
+        syncEngineState()
+    }
+    #endif
 
     /// VLC closes its stream on another thread: without this the app can be suspended first, with the provider
     /// connection still open. Ends as soon as the stream is closed (at most 5 s), or when the system says so.
@@ -1435,11 +1598,33 @@ final class PlayerViewModel {
     }
 
     private func willEnterForeground() {
+        #if os(iOS)
+        if let pause = backgroundPause, !isClosed {
+            let awayMs = Int64(Date().timeIntervalSince(pause.since) * 1000)
+            if let engine, isStreaming, !engine.hasFailed, BackgroundPause.shared.resumesInPlace(isLive: isLive, awayMs: awayMs) {
+                backgroundPause = nil
+                backgroundCloseTask?.cancel()
+                backgroundCloseTask = nil
+                resumeAfterBackgroundPause(engine, play: pause.resume, awayMs: awayMs)
+                return
+            }
+            // Away for too long (films: the provider's connection is not held for hours; live: too far behind):
+            // closed now and opened again below, at the same position (live: at the live edge).
+            closeStreamPausedInBackground("away for \(awayMs / 1000) s")
+        }
+        #endif
         guard suspendedInBackground, !isClosed else { return }
         suspendedInBackground = false
         // Like Android: an error screen stays as it is (no connection opened behind the user's back);
         // "Riprova" restarts on request.
         if failure != nil { return }
+        #if os(iOS)
+        // The episode ended and its countdown was stopped by the background: it starts again, nothing to reopen.
+        if itemEnded, nextEpisode != nil, !nextEpisodeDeclined {
+            startNextEpisodeCountdown()
+            return
+        }
+        #endif
         PlaybackErrorText.note("app back in foreground: reopening the stream")
         let paused = reopenPaused
         reopenPaused = false
@@ -1468,6 +1653,13 @@ final class PlayerViewModel {
                 guard let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                       let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
                 let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+                #if os(iOS)
+                // Not a call or an alarm: the system's late notice that it deactivated the audio session while the
+                // app was suspended. It arrives when the app is back and has no "ended": taken as an interruption,
+                // it would pause the stream that was just resumed, for good.
+                if type == .began, let reason = info[AVAudioSessionInterruptionReasonKey] as? UInt,
+                   AVAudioSession.InterruptionReason(rawValue: reason) == .appWasSuspended { return }
+                #endif
                 MainActor.assumeIsolated { self?.audioInterruption(began: type == .began, shouldResume: options.contains(.shouldResume)) }
             },
             nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] note in
@@ -1490,7 +1682,12 @@ final class PlayerViewModel {
         } else {
             guard systemPaused else { return }
             systemPaused = false
-            if shouldResume && resumeAfterInterruption {
+            if shouldResume && resumeAfterInterruption && pausedInBackground {
+                // The interruption ended with the app still in background: it plays again when the app is back.
+                #if os(iOS)
+                backgroundPause?.resume = true
+                #endif
+            } else if shouldResume && resumeAfterInterruption {
                 try? AVAudioSession.sharedInstance().setActive(true)
                 engine.play()
             } else {

@@ -1,8 +1,11 @@
 // Full-screen player (Samsung/LG/Android TV behaviour): controls on any key, hidden after 4 s; live: ▲/▼, CH+/CH−
 // and number keys change channel; films/episodes: ◀/▶ ±10 s, ◀◀/▶▶ ±30 s, position saved and resumed. Errors retry
 // automatically with the shared retry policy. The decoder and the stream connection are released in background.
+// Layout of the controls, the same on every platform: back and title at the top left, −10 / play / +10 in the
+// centre, the seek bar (or the live programme) at the bottom and under it one row of named actions. Fire TV has
+// the actions its player can do: the episode list and the next episode, the channel list and the last channel.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, View } from 'react-native';
+import { AppState, FlatList, StyleSheet, Text, View } from 'react-native';
 import { KeplerVideoSurfaceView } from '@amazon-devices/react-native-w3cmedia';
 import { useTVEventHandler, type HWEvent } from '@amazon-devices/react-native-kepler';
 import type { Channel, ChannelZapper, EpgProgram, Episode, Movie, PlaybackError, Series } from '../../../../tizenApp/src/core/index.ts';
@@ -33,6 +36,11 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
   const [error, setError] = useState<PlaybackError | null>(null);
   const [now, setNow] = useState<EpgProgram | null>(null);
   const [digits, setDigits] = useState('');
+  // List opened from the row of actions (in place of the controls): the series' episodes or the channels.
+  const [panel, setPanel] = useState<'episodes' | 'channels' | null>(null);
+  // Changes with the episode: the controls are built again, so the focus is back on play/pause (the action that
+  // had it may be gone, e.g. "Prossimo episodio" on the last episode).
+  const [controlsKey, setControlsKey] = useState(0);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // A stream that never starts (and never fails, e.g. refused by the platform) would leave "Caricamento…" forever:
   // after 25 s show the error with "Riprova", like the Samsung/LG app.
@@ -45,9 +53,8 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
   const lastSave = useRef(0);
   const isLive = current.kind === 'live';
 
-  const title = current.kind === 'live' ? current.channel.name
-    : current.kind === 'movie' ? current.movie.name
-    : `${current.series.name} · S${current.episode.season} E${current.episode.number}`;
+  const title = current.kind === 'live' ? current.channel.name : current.kind === 'movie' ? current.movie.name : current.series.name;
+  const subtitle = current.kind === 'live' ? (now ? now.title : null) : current.kind === 'episode' ? episodeLabel(current.episode) : null;
 
   const armHide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -165,6 +172,36 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
     return () => clearInterval(t);
   }, [digits, zap]);
 
+  // Back closes the open list first, then (as before) the player.
+  const { setBackHandler } = nav;
+  useEffect(() => {
+    setBackHandler(panel ? () => { setPanel(null); show(); return true; } : null);
+  }, [panel, setBackHandler, show]);
+  useEffect(() => { if (error) setPanel(null); }, [error]); // the error screen replaces the list
+
+  const episodeIndex = current.kind === 'episode' ? current.episodes.findIndex((e) => e.id === current.episode.id) : -1;
+  const nextEpisode = current.kind === 'episode' && episodeIndex >= 0 ? current.episodes[episodeIndex + 1] || null : null;
+  /** Leaves the episode (its position is saved as it is) and opens `ep`, which resumes where it was left. */
+  const playEpisode = (ep: Episode | null) => {
+    setPanel(null);
+    show();
+    if (!ep || current.kind !== 'episode' || ep.id === current.episode.id) return;
+    saveProgress();
+    engine.current.pause();
+    lastSave.current = Date.now(); // nothing is saved for the new episode until it has its own position
+    resumeAt.current = 0;
+    retry.current.reset();
+    setCurrent({ ...current, episode: ep, startMs: 0 });
+    setControlsKey((k) => k + 1);
+  };
+  /** Channel picked from the list. */
+  const pickChannel = (ch: Channel) => {
+    setPanel(null);
+    if (current.kind !== 'live' || ch.id === current.channel.id) { show(); return; }
+    zap(zapper.current ? zapper.current.select(ch) : ch);
+  };
+  const lastChannel = isLive ? zapper.current?.lastChannel ?? null : null;
+
   const seekBy = (ms: number) => { const e = engine.current; e.seek(Math.max(0, Math.min(e.durationMs - 1000, e.positionMs + ms))); show(); };
   const toggle = () => { const e = engine.current; if (e.isPaused) e.play(); else e.pause(); show(); };
 
@@ -182,7 +219,7 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
       if (zapper.current?.typeDigit(d, Date.now())) setDigits(zapper.current.pendingNumber);
       return;
     }
-    if (controls || error) { armHide(); return; } // the buttons have the focus
+    if (controls || error || panel) { armHide(); return; } // the buttons (or the list) have the focus
     if (k === 'select' || k === 'enter') { show(); return; }
     if (isLive && k === 'up') { zap(zapper.current?.next() ?? null); return; }
     if (isLive && k === 'down') { zap(zapper.current?.previous() ?? null); return; }
@@ -212,13 +249,18 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
             {error.retryable ? <Button label="Riprova" primary preferred onPress={() => { retry.current.reset(); start(current); }} /> : null}
           </View>
         </View>
+      ) : panel === 'episodes' && current.kind === 'episode' ? (
+        <ListPanel title="Episodi" items={current.episodes} selected={episodeIndex} label={episodeLabel} onPick={playEpisode} />
+      ) : panel === 'channels' && current.kind === 'live' ? (
+        <ListPanel title="Canali" items={current.list} selected={current.list.findIndex((c) => c.id === current.channel.id)}
+          label={(c) => (c.num != null ? `${c.num}  ${c.name}` : c.name)} onPick={pickChannel} />
       ) : controls ? (
-        <View style={StyleSheet.absoluteFill}>
+        <View key={controlsKey} style={StyleSheet.absoluteFill}>
           <View style={styles.top}>
             <Focusable onPress={() => nav.pop()} style={styles.back}>{() => <Text style={styles.backText}>←</Text>}</Focusable>
             <View style={{ flex: 1 }}>
               <Text style={F.headline} numberOfLines={1}>{title}</Text>
-              {now ? <Text style={F.body2} numberOfLines={1}>{now.title}</Text> : null}
+              {subtitle ? <Text style={F.body2} numberOfLines={1}>{subtitle}</Text> : null}
             </View>
           </View>
           <View style={styles.centerRow}>
@@ -246,9 +288,65 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
                 </View>
               </>
             )}
+            {/* Named actions: ◀ ▶ move along the row, ▲ goes back to the transport. */}
+            {current.kind === 'episode' ? (
+              <View style={styles.actions}>
+                <Action glyph="▦" label="Episodi" disabled={current.episodes.length < 2} onPress={() => setPanel('episodes')} />
+                <Action glyph="▶" bar label="Prossimo episodio" disabled={!nextEpisode} onPress={() => playEpisode(nextEpisode)} />
+              </View>
+            ) : current.kind === 'live' && (current.list.length > 1 || lastChannel) ? (
+              <View style={styles.actions}>
+                {current.list.length > 1 ? <Action glyph="▤" label="Canali" onPress={() => setPanel('channels')} /> : null}
+                {lastChannel ? <Action glyph="◀" label="Ultimo canale" onPress={() => zap(zapper.current?.back() ?? null)} /> : null}
+              </View>
+            ) : null}
           </View>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function episodeLabel(e: Episode): string {
+  return e.season > 0 ? `S${e.season} E${e.number} · ${e.title}` : e.title;
+}
+
+/** One named action of the bottom row (`bar`: a line after the glyph, ▶| = next). Disabled: dimmed and skipped by the focus. */
+function Action({ glyph, bar, label, onPress, disabled }: { glyph: string; bar?: boolean; label: string; onPress: () => void; disabled?: boolean }) {
+  const content = (focused: boolean) => (
+    <>
+      <Text style={[styles.actionGlyph, focused && styles.actionFocused]}>{glyph}</Text>
+      {bar ? <View style={[styles.actionBar, focused && styles.actionBarFocused]} /> : null}
+      <Text style={[styles.actionText, focused && styles.actionFocused]} numberOfLines={1}>{label}</Text>
+    </>
+  );
+  if (disabled) return <View style={[styles.action, styles.actionDisabled]}>{content(false)}</View>;
+  return <Focusable onPress={onPress} testID={`action:${label}`} style={styles.action}>{content}</Focusable>;
+}
+
+const ROW = 44;
+
+/** A list over the left side of the video: the row in use is marked, visible and focused when it opens. */
+function ListPanel<T extends { id: string }>({ title, items, selected, label, onPick }: {
+  title: string; items: T[]; selected: number; label: (item: T) => string; onPick: (item: T) => void;
+}) {
+  return (
+    <View style={styles.panel}>
+      <Text style={[F.headline, styles.panelTitle]} numberOfLines={1}>{title}</Text>
+      <FlatList
+        data={items}
+        keyExtractor={(it) => it.id}
+        getItemLayout={(_, index) => ({ length: ROW, offset: ROW * index, index })}
+        initialScrollIndex={Math.max(0, selected - 3)}
+        initialNumToRender={14}
+        windowSize={7}
+        renderItem={({ item, index }) => (
+          <Focusable onPress={() => onPick(item)} preferred={index === Math.max(0, selected)} testID={`row:${label(item)}`}
+            style={[styles.panelRow, index === selected && styles.panelRowOn]} wide>
+            {() => <Text style={[F.title, index === selected && { color: C.gold }]} numberOfLines={1}>{label(item)}</Text>}
+          </Focusable>
+        )}
+      />
     </View>
   );
 }
@@ -267,6 +365,18 @@ const styles = StyleSheet.create({
   round: { minWidth: 84, paddingHorizontal: 16, marginHorizontal: 16 },
   play: { minWidth: 120 },
   bottom: { paddingHorizontal: S.margin, paddingBottom: 28, paddingTop: 30, backgroundColor: 'rgba(0,0,0,0.45)' },
+  actions: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', marginTop: 10 },
+  action: { flexDirection: 'row', alignItems: 'center', height: 36, paddingHorizontal: 14, borderRadius: 12, borderWidth: 2, borderColor: 'transparent' },
+  actionDisabled: { opacity: 0.35 },
+  actionGlyph: { color: C.text, fontSize: 13 },
+  actionBar: { width: 2, height: 11, marginLeft: 1, backgroundColor: C.text },
+  actionBarFocused: { backgroundColor: C.gold },
+  actionText: { color: C.text, fontSize: 14, fontWeight: '600', marginLeft: 8 },
+  actionFocused: { color: C.gold },
+  panel: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 400, backgroundColor: 'rgba(10,15,38,0.94)', paddingTop: 28, paddingBottom: 28 },
+  panelTitle: { marginHorizontal: S.margin, marginBottom: 10 },
+  panelRow: { height: ROW - 4, marginBottom: 4, marginHorizontal: S.margin - 8, paddingHorizontal: 10, borderRadius: 10, justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
+  panelRowOn: { backgroundColor: 'rgba(255,162,31,0.15)' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   liveBadge: { backgroundColor: C.live, color: '#fff', fontSize: 11, fontWeight: '800' },
   errorBox: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: C.scrim, padding: 40 },

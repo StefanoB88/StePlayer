@@ -5,6 +5,8 @@ import androidx.compose.ui.input.pointer.PointerButton
 import com.steplayer.app.R
 import com.steplayer.app.StePlayerApp
 import com.steplayer.app.platform.BackDispatcher
+import com.steplayer.app.player.PlayKind
+import com.steplayer.app.player.PlayRequest
 import com.steplayer.app.ui.nav.Navigator
 import com.steplayer.app.ui.nav.Route
 import com.steplayer.desktop.AppRoot
@@ -158,6 +160,40 @@ fun main(args: Array<String>) {
         click(first)
         expect("il pulsante «$first» non ha risposto") { scene.has(then) }
     }
+    step("player: riga delle azioni sotto la barra (Velocità, Audio e sottotitoli, Altro) e niente altro in alto a destra") {
+        if (route() !is Route.Player) fail("il player non è aperto")
+        scene.pump(600)
+        fun controls() { scene.moveTo(Offset(600f, 380f)); scene.moveTo(Offset(620f, 400f)) }
+        controls()
+        val speed = t(R.string.speed_value).replace("%1\$s", "1x")
+        for (label in listOf(speed, t(R.string.audio_and_subtitles), t(R.string.more))) expect("nei controlli manca «$label»") { scene.has(label) }
+        // A film has no episodes and no channels.
+        for (label in listOf(t(R.string.episodes), t(R.string.next_episode), t(R.string.channel_list))) if (scene.has(label)) fail("un film non deve mostrare «$label»")
+        for (label in listOf(t(R.string.subtitles), t(R.string.aspect), t(R.string.player_menu))) if (scene.has(label)) fail("«$label» non deve più essere un pulsante a parte")
+        // One row: every action at the same height, under the seek bar.
+        val row = listOf(speed, t(R.string.audio_and_subtitles), t(R.string.more)).map { scene.find(it)!!.bounds }
+        if (row.map { it.center.y.toInt() / 4 }.distinct().size != 1) fail("le azioni non sono su una sola riga: $row")
+        // «Altro» → «Formato» → Annulla torna ad «Altro», Annulla chiude.
+        click(t(R.string.more))
+        expect("«Altro» non si è aperto") { scene.has(t(R.string.aspect)) && scene.has(t(R.string.sleep_timer)) }
+        scene.pump(300)
+        click(t(R.string.aspect))
+        expect("«Formato» non si è aperto") { scene.has(t(R.string.aspect_fit)) }
+        scene.pump(300)
+        click(t(R.string.cancel))
+        expect("chiudendo «Formato» non si torna ad «Altro»") { scene.has(t(R.string.sleep_timer)) && !scene.has(t(R.string.aspect_fit)) }
+        scene.pump(300)
+        click(t(R.string.cancel))
+        expect("«Altro» non si è chiuso") { !scene.has(t(R.string.sleep_timer)) }
+        // «Velocità»: the label shows the choice.
+        controls()
+        click(speed)
+        expect("«Velocità» non si è aperto") { scene.has("1.5x") }
+        scene.pump(300)
+        click("1.5x")
+        controls()
+        expect("l'etichetta non mostra la velocità scelta") { scene.has(t(R.string.speed_value).replace("%1\$s", "1.5x")) }
+    }
     step("player: doppio clic sul video = schermo intero / finestra, di nuovo = come prima") {
         if (route() !is Route.Player) fail("il player non è aperto")
         scene.pump(600)
@@ -175,6 +211,46 @@ fun main(args: Array<String>) {
         scene.pump(600)
         scene.moveTo(Offset(600f, 380f)); scene.moveTo(Offset(620f, 400f))
         expect("i controlli non sono comparsi") { scene.has(t(R.string.back)) }
+        click(t(R.string.back))
+        expect("il player non si è chiuso") { route() !is Route.Player }
+    }
+
+    step("player di un episodio: Episodi, Prossimo episodio; l'elenco apre un altro episodio") {
+        val seriesId = demo.seriesId ?: fail("il catalogo di prova non ha serie")
+        val episodes = kotlinx.coroutines.runBlocking {
+            app.core.catalog.seriesById(demo.sourceId, seriesId)?.let { app.core.catalog.seriesDetail(it).episodes }.orEmpty()
+        }
+        if (episodes.size < 3) fail("la serie di prova ha meno di 3 episodi")
+        scene.ui { WindowControl.fullscreen = false; nav.navigate(Route.Player(PlayRequest(PlayKind.EPISODE, demo.sourceId, episodes[0].id, seriesId = seriesId, startMs = 0))) }
+        expect("il player non si è aperto") { route() is Route.Player }
+        var wiggle = 0
+        fun controls() { wiggle = (wiggle + 7) % 40; scene.moveTo(Offset(600f + wiggle, 380f)); scene.moveTo(Offset(620f + wiggle, 400f)) }
+        /** The video has started (play/pause instead of the spinner) and the controls are on screen. */
+        fun started(what: String) = expect("$what non parte", 20_000) { controls(); scene.has(t(R.string.pause)) || scene.has(t(R.string.play)) }
+        started("il primo episodio")
+        fun name(i: Int) = episodes[i].let { if (it.season > 0) "S${it.season} E${it.number} · ${it.title}" else it.title }
+        controls()
+        // The speed chosen for the film may still be on: whatever it is, the label starts the row.
+        val speedPrefix = t(R.string.speed_value).substringBefore("%")
+        expect("nei controlli manca «$speedPrefix…»") { scene.has(speedPrefix, contains = true) }
+        val row = listOf(scene.find(speedPrefix, contains = true)!!.label, t(R.string.episodes), t(R.string.audio_and_subtitles), t(R.string.more), t(R.string.next_episode))
+        for (label in row) expect("nei controlli manca «$label»") { scene.has(label) }
+        val xs = row.map { scene.find(it)!!.bounds.left }
+        if (xs != xs.sorted()) fail("le azioni non sono nell'ordine previsto: ${row.zip(xs)}")
+        for (label in listOf(t(R.string.previous_episode_button), t(R.string.next_episode_button))) if (scene.has(label)) fail("«$label» non deve più essere al centro")
+        expect("il sottotitolo non è il primo episodio") { scene.has(name(0)) }
+        click(t(R.string.episodes))
+        expect("l'elenco degli episodi non si è aperto") { scene.has(name(2)) }
+        scene.pump(300)
+        click(name(2))
+        scene.pump(800)
+        started("l'episodio scelto dall'elenco")
+        expect("l'elenco non ha aperto «${name(2)}»") { scene.has(name(2)) && !scene.has(name(0)) }
+        scene.pump(300)
+        click(t(R.string.next_episode))
+        scene.pump(800)
+        started("l'episodio successivo")
+        if (episodes.size > 3) expect("«Prossimo episodio» non ha aperto «${name(3)}»") { scene.has(name(3)) && !scene.has(name(2)) }
         click(t(R.string.back))
         expect("il player non si è chiuso") { route() !is Route.Player }
     }

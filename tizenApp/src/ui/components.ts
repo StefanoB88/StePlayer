@@ -203,11 +203,11 @@ export function optionsDialog(title: string, options: { label: string; checked: 
   app().openDialog(screen);
 }
 
-/** Plain list of actions (Android MenuDialog). */
-export function menuDialog(title: string, items: string[], onSelect: (index: number) => void): void {
+/** Plain list of actions (Android MenuDialog). `initial`: the row that has the focus when it opens. */
+export function menuDialog(title: string, items: string[], onSelect: (index: number) => void, initial = 0): void {
   const list = h('div', { class: 'dbody col' });
   items.forEach((label, i) => {
-    const row = h('div', { class: 'option s102', 'data-focus': true }, h('span', { class: 'ellipsis' }, label));
+    const row = h('div', { class: 'option s102', 'data-focus': true, 'data-default': i === initial || null }, h('span', { class: 'ellipsis' }, label));
     row.addEventListener('click', () => { app().closeDialog(screen); onSelect(i); });
     list.appendChild(row);
   });

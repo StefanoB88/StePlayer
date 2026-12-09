@@ -1,6 +1,7 @@
 // Settings (Android ui/settings/Settings.kt + PlaybackSettings.kt), adapted to the TV: no decoder/frame-rate
 // options (the Samsung player always decodes in hardware and matches the frame rate itself).
-import { t } from '../../core/util/i18n.ts';
+import { t, type Lang } from '../../core/util/i18n.ts';
+import { languageChoice, setLanguageChoice } from '../lang.ts';
 import type { BufferMode, Category, ContentType, PlayerSettings, Source, SubtitleMode, SubtitleStyle } from '../../core/api.ts';
 import { app, type Screen } from '../app.ts';
 import { h, icon, clear } from '../dom.ts';
@@ -12,7 +13,9 @@ import { addSourceScreen, DISCLAIMER, errorMessage, syncScreen, welcomeScreen } 
 import { openShell } from '../shell.ts';
 import { syncDialog } from './syncDialog.ts';
 
-const VERSION = '1.0.0';
+// Set by scripts/build.mjs from the package manifest (LG appinfo.json, Samsung config.xml).
+declare const __APP_VERSION__: string;
+const VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.0';
 export const PREFERRED_LANGUAGES: [string | null, string][] = [
   [null, t('Lingua del dispositivo')], ['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français'],
   ['de', 'Deutsch'], ['pt', 'Português'], ['ro', 'Română'], ['ar', 'العربية'],
@@ -117,6 +120,12 @@ export function settingsScreen(): Screen {
       ];
       column.appendChild(sectionBox(active.name, rows));
     }
+
+    // The app follows the TV menu language (Italian or English); here it can be fixed to one of the two.
+    column.appendChild(sectionBox(t('Lingua'), [
+      choiceRow<Lang | null>(t("Lingua dell'app"), [[null, t('Automatica (lingua del televisore)')], ['en', 'English'], ['it', 'Italiano']], languageChoice(),
+        (v) => { setLanguageChoice(v); render(); }),
+    ]));
 
     if (ps) {
       const s = ps;

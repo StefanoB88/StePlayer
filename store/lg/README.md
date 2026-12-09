@@ -1,17 +1,19 @@
 # LG Content Store (webOS TV) — materiali
 
 L'app per TV LG usa lo stesso codice dell'app Samsung (`tizenApp/`): la piattaforma viene riconosciuta all'avvio.
-- **Identificativo:** ID app `com.steplayer.app`, versione 1.0.1.
+- **Identificativo:** ID app `com.steplayer.app`, versione 1.0.2.
 - **Televisori supportati:** webOS 4.0 e successivi (TV del 2018 in poi).
-- **Lingue:** italiano se il televisore è impostato in italiano, inglese con ogni altra lingua. LG chiede l'inglese
-  per le app distribuite in più paesi. I testi inglesi sono in `tizenApp/src/i18n/en/`; `npm test` segnala ogni
-  testo dell'app senza traduzione.
+- **Lingue:** italiano se il televisore è impostato in italiano, inglese con ogni altra lingua (anche quando il
+  televisore non dichiara nessuna lingua). Si può anche scegliere nell'app: Impostazioni → Lingua → Lingua dell'app
+  (Automatica, English, Italiano). LG chiede l'inglese per le app distribuite in più paesi. I testi inglesi sono in
+  `tizenApp/src/i18n/en/`; `npm test` segnala ogni testo dell'app senza traduzione;
+  `node dev/proof/lg-language.mjs <cartella>` prova la scelta della lingua sulla build LG.
 
 ## File
 | File | A cosa serve |
 | --- | --- |
-| `tizenApp/dist/webos-uhd/com.steplayer.app_1.0.1_all.ipk` | Pacchetto per le TV Ultra HD, grafica a 1920×1080 (`npm run package:webos`) |
-| `tizenApp/dist/webos-fhd/com.steplayer.app_1.0.1_all.ipk` | Pacchetto per le TV Full HD, grafica a 1280×720: stessa app, interfaccia ridotta a 2/3 |
+| `tizenApp/dist/webos-uhd/com.steplayer.app_1.0.2_all.ipk` | Pacchetto per le TV Ultra HD, grafica a 1920×1080 (`npm run package:webos`) |
+| `tizenApp/dist/webos-fhd/com.steplayer.app_1.0.2_all.ipk` | Pacchetto per le TV Full HD, grafica a 1280×720: stessa app, interfaccia ridotta a 2/3 |
 | `description.md` | Descrizioni per lo store in inglese (predefinita), italiano e russo, senza nomi di altre aziende |
 | `self-checklist.md` | Risultati della Self-Checklist 5.0, da copiare nel modello Excel di LG |
 | `ux-scenario.md`, `StePlayer-UX-Scenario.pdf` | Documento "UX scenario" richiesto dal Seller Lounge; il PDF si rigenera con `make-ux-pdf.py` (istruzioni in testa al file) |
@@ -28,6 +30,17 @@ rigenerano con `node scripts/brand/make-brand.mjs webos`.
 Lo sfondo dell'icona deve essere una tinta unita, senza sfumature né angoli trasparenti, e uguale al colore del
 riquadro nel launcher. Icone (`icon.png`, `largeIcon.png`, icona dello store) e splash usano `#0A0F26`, lo stesso
 valore di `iconColor` e `bgColor` in `tizenApp/webos/appinfo.json`. Se cambi il colore, cambialo in tutti e due i posti.
+
+## Seller Lounge: cosa guarda il QA oltre al pacchetto
+Le segnalazioni su icona, descrizioni e lingue sono tornate identiche in due giri di QA (24 novembre e 1 dicembre)
+anche se il pacchetto era già corretto: il QA le valuta sui **dati inseriti nel Seller Lounge**, che vanno aggiornati
+a mano a ogni invio.
+- **Icona dello store:** `images/icon-400x400.png`; se accanto c'è un campo per il colore del riquadro o dello sfondo
+  dell'icona, il valore è `#0A0F26`, lo stesso di `iconColor`.
+- **Descrizioni:** schede "Default" e "English" con lo stesso testo inglese, schede italiana e russa ognuna nella sua
+  lingua, nessun'altra scheda con testo copiato. Vedi `description.md`.
+- **Lingue supportate:** se il modulo le chiede, English e Italian.
+- **Versione:** dopo un rifiuto il Lounge accetta i pacchetti solo con un numero di versione più alto.
 
 ## Due pacchetti (UHD e FHD)
 Nel Seller Lounge, nella scheda File Upload, si caricano entrambi i pacchetti: quello a 1920×1080 vale per i modelli

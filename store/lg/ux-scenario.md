@@ -43,9 +43,16 @@ Home (side rail: Search · Home · Live · Movies · Series · Settings)
 | Back 10 s / forward 10 s (film) | ↺10 / ↻10 | ◀ / ▶ (controls hidden) |
 | Back 30 s / forward 30 s (film) | — | ◀◀ / ▶▶ |
 | Seek (film) | Seek bar: arrows move the preview, OK commits; pointer click jumps | — |
-| Next / previous channel (live) | Channel list (☰) | CH+ / CH−, ▲ / ▼, wheel, number keys |
-| Audio, subtitles, picture format, options | Top-right icons | — |
+| Next / previous channel (live) | "Channels" (channel list), "Last channel" | CH+ / CH−, ▲ / ▼, wheel, number keys |
+| Playback speed (film, episode) | "Speed (1x)" | — |
+| Episode list, next episode (series) | "Episodes", "Next episode" | — |
+| Audio track, subtitles and their style | "Audio & subtitles" | — |
+| Aspect ratio, sleep timer, statistics, help | "More" | — |
 | Close the player | ← (top left) | BACK, ■ |
+
+Layout: ← and the title at the top left; back 10 s, play / pause and forward 10 s in the centre; at the bottom the seek
+bar (film, episode) or the current programme (live) and, under it, one row of labelled buttons (the quoted names
+above): ◀ / ▶ move along the row, ▲ goes back to the seek bar, OK opens.
 
 ## 4. Remote control keys
 
