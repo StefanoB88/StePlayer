@@ -148,7 +148,8 @@ export function playerScreen(initial: PlayRequest): Screen {
   }
 
   async function start(): Promise<void> {
-    if (closed) return;
+    // Hidden: no timer (retry, zap, watchdog) may reopen the stream behind another app; onVisibility restarts it.
+    if (closed || document.hidden) return;
     const token = ++startToken;
     window.clearTimeout(retryTimer);
     retrying = null;
@@ -988,7 +989,8 @@ export function playerScreen(initial: PlayRequest): Screen {
   }
 
   function tick(): void {
-    if (closed) return;
+    // Hidden: the stream is closed on purpose. The watchdog would read it as a stall and schedule a retry.
+    if (closed || document.hidden) return;
     const now = Date.now();
     setScreenSaverAllowed(!engine.isPlaying);
     if (controlsVisible) {
@@ -1050,7 +1052,13 @@ export function playerScreen(initial: PlayRequest): Screen {
       if (!isLive() && pos > 1000) resumeAt = pos;
       startToken++;
       window.clearTimeout(retryTimer);
+      // A pending zap is not lost: the channel is already selected, and start() opens it when the app is back.
+      window.clearTimeout(zapTimer);
+      // A number being typed is dropped (nothing would commit it any more).
+      window.clearTimeout(digitTimer);
+      if (zapper) { zapper.clearNumber(); renderNumber(); }
       teardown();
+      setScreenSaverAllowed(true); // the tick that did it is stopped while hidden
     } else if (!failure) {
       start();
     }

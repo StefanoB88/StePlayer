@@ -21,6 +21,13 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     /// Called when the user closes PiP without returning to the app (must tear down).
     var onPictureInPictureClosed: (() -> Void)?
     var isPictureInPictureActive: Bool { pipEngaged || (pipController?.isPictureInPictureActive ?? false) }
+    var pictureInPicture: PictureInPictureSupport { pipController == nil ? .unavailable : .ready }
+    /// AVPlayer's layer is always one Picture in Picture can show: nothing to ask for.
+    var rendersForPictureInPicture = false
+    var onPictureInPictureReady: (() -> Void)?
+    func startPictureInPicture() { pipController?.startPictureInPicture() }
+    /// Dropping the item (`stop`) ends it by itself.
+    func endPictureInPicture() {}
     #endif
     private var statusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?

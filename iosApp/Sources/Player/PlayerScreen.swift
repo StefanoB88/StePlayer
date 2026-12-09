@@ -124,6 +124,14 @@ private struct IOSPlayerContent: View {
     @State private var bottomHeight: CGFloat = 0
     /// Why an action that is always in its place can't be used now (Picture in Picture, speed), shown for 4 s.
     @State private var hint: String?
+    /// Two fingers on the video: apart = the picture fills the screen (cropped), together = the whole picture.
+    /// One change per gesture; `pinchAt` is when the fingers last moved (that swipe is not a channel change).
+    @State private var pinchDecided = false
+    @State private var pinchAt = Date.distantPast
+    /// What the pinch just did ("Zoom per riempire lo schermo" / "Formato originale"), shown for a moment.
+    @State private var zoomHint: String?
+    /// The screen's brightness, changed with the bar on the left of the controls for as long as the player is open.
+    @State private var brightness = PlayerBrightness()
 
     private var blocking: Bool { vm.failure != nil || vm.retryCountdown != nil || vm.busy != nil }
     private var avEngine: AVPlayerEngine? { vm.engine as? AVPlayerEngine }
@@ -145,9 +153,23 @@ private struct IOSPlayerContent: View {
                     .contentShape(Rectangle())
                     .gesture(locked ? AnyGesture(TapGesture().onEnded { unlockShownAt = Date() }) : videoTapGesture(width: geo.size.width))
                     .gesture(DragGesture(minimumDistance: 30).onEnded { value in
-                        guard !locked, vm.isLive, abs(value.translation.height) > abs(value.translation.width), abs(value.translation.height) > 80 else { return }
+                        guard !locked, vm.isLive, abs(value.translation.height) > abs(value.translation.width), abs(value.translation.height) > 80,
+                              Date().timeIntervalSince(pinchAt) > 0.5 else { return }
                         vm.zap(value.translation.height < 0 ? 1 : -1)
                     })
+                    .simultaneousGesture(MagnifyGesture()
+                        .onChanged { value in
+                            pinchAt = Date()
+                            guard !locked, !pinchDecided, value.magnification > 1.2 || value.magnification < 0.83 else { return }
+                            pinchDecided = true
+                            pinch(zoomIn: value.magnification > 1)
+                        }
+                        .onEnded { _ in
+                            pinchAt = Date()
+                            pinchDecided = false
+                        })
+                    // A new size (an iPad turned or resized): "Riempi" and "Zoom" are worked out from it.
+                    .onChange(of: geo.size) { _, _ in applyVideoSettings() }
             }
             .ignoresSafeArea()
             SeekBurstIndicator(burst: seekBurst)
@@ -191,6 +213,13 @@ private struct IOSPlayerContent: View {
                         .task(id: text) {
                             try? await Task.sleep(for: .seconds(4))
                             if hint == text { hint = nil }
+                        }
+                }
+                if let text = zoomHint {
+                    PlayerNotice(text: text)
+                        .task(id: text) {
+                            try? await Task.sleep(for: .seconds(1.3))
+                            if zoomHint == text { zoomHint = nil }
                         }
                 }
             }
@@ -304,13 +333,14 @@ private struct IOSPlayerContent: View {
             // Actions: zap, toggle, seek=<s> (negative: from the end), cancelnext, next, prev, pip, sleep=<minutes>,
             // close, reopen (close, then the same item again 0.6 s later), state, controls (a tap on the video),
             // lock, unlock, hidenext (the ✕ of the next-episode offer), episode=<n> (n-th of the episode list, 0-based),
+            // brightness=<0...1> (the brightness bar),
             // sheet=<name> (a dialog, names as STEPLAYER_DEMO_SHEET; sheet=none closes it).
             guard let script = ProcessInfo.processInfo.environment["STEPLAYER_DEMO_SCRIPT"], !Self.demoScriptStarted else { return }
             Self.demoScriptStarted = true // once per launch: not again in a player reopened by the script
             let vm = vm, app = app, close = close
             let pip = { [weak vm] in
-                guard let controller = (vm?.engine as? AVPlayerEngine)?.pipController else { return }
-                controller.startPictureInPicture()
+                let asked = vm?.requestPictureInPicture() ?? false
+                PlaybackErrorText.note("demo pip: asked=\(asked) support=\(String(describing: vm?.engine?.pictureInPicture))")
             }
             Task { @MainActor in // not the view's task: it goes on after the player is closed
                 for step in script.split(separator: ",") {
@@ -338,6 +368,8 @@ private struct IOSPlayerContent: View {
                     case "episode":
                         if let n = Int(action.dropFirst(8)), n < vm.episodes.count { vm.playEpisode(vm.episodes[n]) }
                     case "dtap": burstSeek(forward: action.hasSuffix("right")) // dtap=left|right: one double-tap step
+                    case "brightness": // brightness=<0...1>: the bar on the left dragged to that level
+                        if let level = Double(action.dropFirst(11)) { brightness.set(level); poke() }
                     case "scrub": // scrub=<s>: the seek bar held at that position (bubble + preview), as a finger would
                         if let to = Double(action.dropFirst(6)) { scrub = to; vm.scrub(to: to); thumbnails.request(to) }
                     case "endscrub": vm.endScrub(at: scrub); scrub = nil; thumbnails.reset()
@@ -348,12 +380,19 @@ private struct IOSPlayerContent: View {
                         app.play(item)
                     default: break
                     }
-                    PlaybackErrorText.note("demo \(action): \(vm.demoState) controls=\(controlsShown) locked=\(locked) offer=\(showsNextOffer)")
+                    PlaybackErrorText.note("demo \(action): \(vm.demoState) controls=\(controlsShown) locked=\(locked) offer=\(showsNextOffer) brightness=\(brightness.level) screen=\(UIScreen.main.brightness)")
                 }
             }
         }
         #endif
         .onChange(of: speed) { _, _ in applyVideoSettings() }
+        // The brightness chosen here is the player's: the device gets its own back as soon as the app is no longer
+        // in front (Control Centre, the app switcher, another app, Picture in Picture from the Home screen) and
+        // when the player closes.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in brightness.suspend() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in brightness.resume() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in brightness.refresh() }
+        .onDisappear { brightness.end() }
         #if DEBUG
         // STEPLAYER_DEMO_PLAYER_WIDTH=<points>: the player laid out that wide (a narrow iPad split view, a phone in
         // portrait) on whatever simulator is at hand.
@@ -414,7 +453,7 @@ private struct IOSPlayerContent: View {
     private var showsNextOffer: Bool {
         vm.offersNextEpisode && !blocking && !locked && sheet == nil && !drawerOpen && scrub == nil
             && vm.stillWatchingCountdown == nil && nextOfferHiddenFor != vm.currentEpisodeId
-            && !(avEngine?.isPictureInPictureActive ?? false)
+            && !(vm.engine?.isPictureInPictureActive ?? false)
     }
 
     /// With the controls on a short screen (a phone in landscape) the offer is level with the ±10 s buttons: it
@@ -476,7 +515,15 @@ private struct IOSPlayerContent: View {
         sheet = s
     }
 
+    private func pinch(zoomIn: Bool) {
+        vm.interaction()
+        aspect = zoomIn ? .zoom : .fit
+        zoomHint = zoomIn ? "Zoom per riempire lo schermo" : "Formato originale"
+    }
+
     private func applyVideoSettings() {
+        // The advanced player (VLC) has the format too; the speed is AVPlayer's only.
+        if avEngine == nil { vm.engine?.setAspect(aspect.rawValue) }
         guard let av = avEngine, let layer = av.view.layer as? AVPlayerLayer else { return }
         switch aspect {
         case .fit: layer.videoGravity = .resizeAspect
@@ -503,7 +550,17 @@ private struct IOSPlayerContent: View {
 
             VStack(spacing: 0) {
                 topBar
-                Spacer(minLength: 0)
+                // Between the top bar and the seek bar, on the left under the back button: the brightness. Not
+                // where the room is too narrow to keep it clear of the −10 s button (an iPad split view), nor
+                // where it is too short for a bar worth dragging.
+                GeometryReader { geo in
+                    let track = min(150, geo.size.height - 44)
+                    if geo.size.width >= 380, track >= 56 {
+                        BrightnessBar(level: brightness.level, trackHeight: track) { brightness.set($0); poke() }
+                            .frame(width: 44, height: geo.size.height)
+                            .padding(.leading, 16)
+                    }
+                }
                 bottom
                     .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 8)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomHeight = $0 }
@@ -543,20 +600,23 @@ private struct IOSPlayerContent: View {
     private var topActions: some View {
         HStack(spacing: 0) {
             AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
-            // Only AVPlayer has Picture in Picture: with the advanced player (MKV, AVI, MPEG-TS, a stream opened
-            // for its audio track or for a sync adjustment) the button stays in its place, dimmed, and says why.
-            let pip = avEngine?.pipController
+            // AVPlayer has Picture in Picture as it is. The advanced player (MKV, AVI, MPEG-TS, a stream opened
+            // for its audio track or for a sync adjustment) gets it by opening the stream again on a layer that
+            // can show it. Dimmed (and saying why) only where the device has none.
+            let pip = vm.engine?.pictureInPicture ?? .unavailable
             RoundIconButton(symbol: "pip.enter", label: "Picture in picture", tint: .white) {
-                if let pip {
-                    pip.startPictureInPicture()
-                } else if vm.engine != nil {
+                guard vm.engine != nil else { return }
+                if vm.requestPictureInPicture() {
+                    // The advanced player opens the stream again for it: a few seconds before the window appears.
+                    if pip == .afterReopen { hint = "Preparo il Picture in picture…" }
+                } else {
                     hint = AVPictureInPictureController.isPictureInPictureSupported()
-                        ? "Picture in picture non è disponibile per questo formato video"
+                        ? "Picture in picture non è disponibile per questo video"
                         : "Picture in picture non è disponibile su questo dispositivo"
-                    poke()
                 }
+                poke()
             }
-            .opacity(pip == nil ? 0.38 : 1)
+            .opacity(pip == .unavailable ? 0.38 : 1)
             // Each padlock shows what its button does: closed here (it locks), open on the button that unlocks.
             RoundIconButton(symbol: "lock", label: "Blocca i controlli", tint: .white) { lock() }
         }
@@ -735,7 +795,7 @@ private struct IOSPlayerContent: View {
                           onSelect: { speed = speeds[$0] }, onDismiss: dismiss)
         case .menu:
             // "Altro": what the top bar's format and options buttons used to open.
-            let entries: [(String, PlayerSheet?)] = (avEngine != nil ? [("Formato: \(aspect.title)", PlayerSheet.aspect)] : [])
+            let entries: [(String, PlayerSheet?)] = [("Formato: \(aspect.title)", PlayerSheet.aspect)]
                 + [("Timer di spegnimento", .sleep), ("Sincronizzazione audio", .audioSync)]
                 + (vm.subtitleTracks.isEmpty ? [] : [("Ritardo sottotitoli", .subSync)])
                 + [("Statistiche: \(vm.showStats ? "ON" : "OFF")", nil), ("Perché si blocca?", nil)]
@@ -754,6 +814,94 @@ private struct IOSPlayerContent: View {
             DelayDialog(title: "Sincronizzazione audio", valueMs: vm.audioDelayMs, step: 50, onChange: { vm.setAudioDelay($0) }, onDismiss: dismiss)
         case .subSync:
             DelayDialog(title: "Ritardo sottotitoli", valueMs: vm.subtitleDelayMs, step: 100, onChange: { vm.setSubtitleDelay($0) }, onDismiss: dismiss)
+        }
+    }
+}
+
+/// The screen's brightness for as long as the player is open. iOS has one brightness for the whole device, so
+/// what was there before the first change is kept and put back whenever the app stops being in front.
+@MainActor @Observable
+final class PlayerBrightness {
+    /// What the bar shows (0...1): the screen's brightness, or the one chosen here while the app is not in front.
+    private(set) var level = Double(UIScreen.main.brightness)
+    /// The device's brightness before the first change made here; nil = the bar was never moved.
+    private var system: CGFloat?
+    /// The device has its own brightness back for now (the app is not in front).
+    private var suspended = false
+
+    func set(_ value: Double) {
+        let value = min(max(value, 0), 1)
+        if system == nil { system = UIScreen.main.brightness }
+        level = value
+        if !suspended { UIScreen.main.brightness = CGFloat(value) }
+    }
+
+    func suspend() {
+        guard let system, !suspended else { return }
+        suspended = true
+        UIScreen.main.brightness = system
+    }
+
+    /// Back in front: the player's brightness again. Unless it was changed in the meantime (Control Centre, the
+    /// ambient light sensor after a while away): then that one stays, and the bar follows it.
+    func resume() {
+        guard suspended, let system else { return refresh() }
+        suspended = false
+        if abs(UIScreen.main.brightness - system) > 0.02 {
+            self.system = nil
+            level = Double(UIScreen.main.brightness)
+        } else {
+            UIScreen.main.brightness = CGFloat(level)
+        }
+    }
+
+    /// The device's brightness changed by itself while the bar was never moved: the bar follows it.
+    func refresh() {
+        if system == nil { level = Double(UIScreen.main.brightness) }
+    }
+
+    /// The player closes.
+    func end() {
+        suspend()
+        system = nil
+        suspended = false
+    }
+}
+
+/// The sun and, under it, a vertical bar filled from the bottom up to the brightness: touch or drag it to change it.
+private struct BrightnessBar: View {
+    let level: Double
+    let trackHeight: CGFloat
+    let onChange: (Double) -> Void
+
+    /// Above and below the track, still part of the bar: the two ends are easy to reach.
+    private static let inset: CGFloat = 10
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 44, height: 24)
+            Capsule().fill(.white.opacity(0.25))
+                .overlay(alignment: .bottom) { Rectangle().fill(.white).frame(height: trackHeight * min(max(level, 0), 1)) }
+                .clipShape(Capsule())
+                .frame(width: 5, height: trackHeight)
+                .padding(.vertical, Self.inset)
+                .frame(width: 44)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    onChange(1 - (drag.location.y - Self.inset) / trackHeight)
+                })
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Luminosità")
+        .accessibilityValue("\(Int((level * 100).rounded())) %")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onChange(level + 0.1)
+            case .decrement: onChange(level - 0.1)
+            @unknown default: break
+            }
         }
     }
 }

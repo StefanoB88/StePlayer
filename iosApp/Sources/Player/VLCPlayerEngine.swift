@@ -11,6 +11,12 @@ import TVVLCKit
 #endif
 import UIKit
 import Shared
+#if os(iOS)
+import Accelerate
+import AVKit
+import CoreMedia
+import CoreVideo
+#endif
 
 enum VLCSupport {
     #if canImport(VLCKit) || canImport(MobileVLCKit) || canImport(TVVLCKit)
@@ -56,6 +62,34 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     private var drawable: UIView?
     private var pendingStart: Double = 0
     private var endedReported = false
+    /// `AspectMode` raw value: 0 the whole picture, 1 stretched to the view, 2 cropped to fill it.
+    private var aspectMode = 0
+
+    #if os(iOS)
+    // Picture in Picture. VLC draws with its own view, which iOS can't put in the Picture in Picture window: a
+    // stream opened with `rendersForPictureInPicture` has its pictures sent to a sample-buffer layer instead
+    // (`VLCFrameBridge`), the kind of layer Picture in Picture takes. It costs a conversion of every picture on the
+    // processor, so it is only done from the first time Picture in Picture is asked for.
+    var rendersForPictureInPicture = false
+    var onPictureInPictureReady: (() -> Void)?
+    var onPictureInPictureClosed: (() -> Void)?
+    /// The layer and its controller live as long as the engine: a new stream opened during Picture in Picture
+    /// (the next episode) goes on in the same window.
+    private var pipView: SampleBufferView?
+    private var pipController: AVPictureInPictureController?
+    /// The pictures of the player that is open now (a player that is closing has its own, already cut off).
+    private var frameBridge: VLCFrameBridge?
+    private var pipRestoring = false
+    private var pipEngaged = false
+    /// The layer could not be given this player's pictures: no Picture in Picture with it (asking again would
+    /// only reopen the stream for nothing).
+    private var pipAttachFailed = false
+    var isPictureInPictureActive: Bool { pipEngaged || (pipController?.isPictureInPictureActive ?? false) }
+    var pictureInPicture: PictureInPictureSupport {
+        guard AVPictureInPictureController.isPictureInPictureSupported(), VLCFrameBridge.isAvailable, !pipAttachFailed else { return .unavailable }
+        return frameBridge != nil && pipController != nil ? .ready : .afterReopen
+    }
+    #endif
     /// Live streams have no end: one that stops was closed by the server (see the watchdog in `begin`).
     private var isLiveStream = false
 
@@ -199,12 +233,22 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     }
 
     private func begin(_ player: VLCMediaPlayer, startAt: Double) {
-        let surface = UIView(frame: container.bounds)
-        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        surface.backgroundColor = .black
-        container.addSubview(surface)
-        player.drawable = surface
-        drawable = surface
+        var attached = false
+        #if os(iOS)
+        if rendersForPictureInPicture {
+            attached = attachForPictureInPicture(player)
+            pipAttachFailed = !attached
+        }
+        #endif
+        if !attached {
+            let surface = UIView(frame: container.bounds)
+            surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            surface.backgroundColor = .black
+            container.addSubview(surface)
+            player.drawable = surface
+            drawable = surface
+        }
+        applyAspect()
         if wantsToPlay { player.play() }
         if startAt > 1 {
             // VLC ignores seeks before the media is opened: sent once it plays, however long the stream takes to
@@ -264,6 +308,13 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
             while true {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, self.player === player else { return }
+                #if os(iOS)
+                // Known a moment after the first pictures (MPEG-TS: only once the decoder has seen them).
+                if let bridge = self.frameBridge, let shape = self.displayAspect(), abs(bridge.displayAspect - shape) > 0.001 {
+                    PlaybackErrorText.note(String(format: "advanced player: picture shape %.3f on the Picture in Picture layer (delivered %@)", shape, bridge.pictureSize))
+                    bridge.displayAspect = shape
+                }
+                #endif
                 if player.state == .error {
                     self.onError?(EngineFailure(message: "Il server non risponde o lo stream non è disponibile"))
                     return
@@ -303,12 +354,18 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
 
     func play() {
         wantsToPlay = true
+        #if os(iOS)
+        pipController?.invalidatePlaybackState()
+        #endif
         guard drawable != nil else { return } // not attached yet: `begin` starts it
         player?.play()
     }
 
     func pause() {
         wantsToPlay = false
+        #if os(iOS)
+        pipController?.invalidatePlaybackState()
+        #endif
         player?.pause()
     }
 
@@ -359,6 +416,115 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         if scrubResume, wantsToPlay { player?.play() }
     }
 
+    func setAspect(_ mode: Int) {
+        aspectMode = mode
+        applyAspect()
+    }
+
+    /// VLC fits the whole picture in its view by itself. Given the view's shape as the picture's shape it
+    /// stretches it to the view ("Riempi"); given it as the crop it cuts what doesn't fit ("Zoom").
+    private func applyAspect() {
+        guard let player, let surface = drawable else { return }
+        #if os(iOS)
+        if let pipView, surface === pipView {
+            // Drawn by the sample-buffer layer: the format is the layer's.
+            pipView.displayLayer.videoGravity = aspectMode == 1 ? .resize : (aspectMode == 2 ? .resizeAspectFill : .resizeAspect)
+            return
+        }
+        #endif
+        let size = surface.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let shape = "\(Int(size.width.rounded())):\(Int(size.height.rounded()))"
+        // The setters copy the string (libvlc `var_SetString`); nil = VLC's default.
+        func with(_ text: String?, _ set: (UnsafeMutablePointer<CChar>?) -> Void) {
+            if let text { text.withCString { set(UnsafeMutablePointer(mutating: $0)) } } else { set(nil) }
+        }
+        with(aspectMode == 1 ? shape : nil) { player.videoAspectRatio = $0 }
+        with(aspectMode == 2 ? shape : nil) { player.videoCropGeometry = $0 }
+    }
+
+    #if os(iOS)
+    // MARK: Picture in Picture
+
+    /// Sends this player's pictures to the sample-buffer layer. False when it can't be done (the layer's way in
+    /// to libvlc is missing): the stream then plays the usual way, without Picture in Picture.
+    private func attachForPictureInPicture(_ player: VLCMediaPlayer) -> Bool {
+        let view = pipView ?? SampleBufferView(frame: container.bounds)
+        let bridge = VLCFrameBridge(renderer: view.displayLayer.sampleBufferRenderer)
+        guard bridge.attach(to: player) else {
+            PlaybackErrorText.note("advanced player: no way to its pictures, Picture in Picture not available")
+            return false
+        }
+        if pipView == nil {
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.backgroundColor = .black
+            container.addSubview(view)
+            pipView = view
+            // A clock of its own for the layer (the pictures are shown as they come: it only has to run).
+            var clock: CMTimebase?
+            CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &clock)
+            if let clock {
+                CMTimebaseSetTime(clock, time: .zero)
+                CMTimebaseSetRate(clock, rate: 1)
+                view.displayLayer.controlTimebase = clock
+            }
+            let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: view.displayLayer, playbackDelegate: self)
+            let controller = AVPictureInPictureController(contentSource: source)
+            controller.delegate = self
+            controller.requiresLinearPlayback = true // no timeline in the small window: no skip buttons either
+            pipController = controller
+        }
+        bridge.onFirstFrame = { [weak self, weak bridge] in
+            Task { @MainActor in
+                guard let self, let bridge, self.frameBridge === bridge else { return }
+                PlaybackErrorText.note("advanced player: first picture on the Picture in Picture layer (\(bridge.pictureSize))")
+                self.onPictureInPictureReady?()
+            }
+        }
+        frameBridge = bridge
+        drawable = view
+        return true
+    }
+
+    /// Width / height of the picture as it must be seen (the stream's own size and pixel shape). VLC hands the
+    /// pictures over in the decoder's size, which can have rows of padding and non-square pixels: the layer is
+    /// told the real shape, or the picture comes out squeezed.
+    private func displayAspect() -> Double? {
+        #if canImport(MobileVLCKit)
+        guard let tracks = player?.media?.tracksInformation as? [[String: Any]] else { return nil }
+        for t in tracks where (t[VLCMediaTracksInformationType] as? String) == VLCMediaTracksInformationTypeVideo {
+            guard let w = (t[VLCMediaTracksInformationVideoWidth] as? NSNumber)?.doubleValue, w > 0,
+                  let h = (t[VLCMediaTracksInformationVideoHeight] as? NSNumber)?.doubleValue, h > 0 else { continue }
+            let num = (t[VLCMediaTracksInformationSourceAspectRatio] as? NSNumber)?.doubleValue ?? 1
+            let den = (t[VLCMediaTracksInformationSourceAspectRatioDenominator] as? NSNumber)?.doubleValue ?? 1
+            let pixel = num > 0 && den > 0 ? num / den : 1
+            return w * pixel / h
+        }
+        #endif
+        return nil
+    }
+
+    func startPictureInPicture() {
+        guard let controller = pipController else { return }
+        if controller.isPictureInPicturePossible { controller.startPictureInPicture(); return }
+        // The layer has just received its first picture: AVKit takes a moment to say it is possible.
+        Task { @MainActor [weak self] in
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, self.pipController === controller, self.frameBridge != nil,
+                      UIApplication.shared.applicationState == .active else { return }
+                if controller.isPictureInPicturePossible { controller.startPictureInPicture(); return }
+            }
+        }
+    }
+
+    func endPictureInPicture() {
+        guard let controller = pipController, isPictureInPictureActive else { return }
+        pipRestoring = true // closed by the player itself: not the ✕ of the window
+        controller.stopPictureInPicture()
+    }
+    #endif
+
     func stop() { _ = stopAndWait() }
 
     /// Detaches the current player at once (no more callbacks, UI free) and stops/releases it on a background
@@ -372,10 +538,19 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         guard let old = player else { return nil }
         player = nil
         old.delegate = nil
-        let surface = drawable
+        let attached = drawable
         drawable = nil
         #if os(tvOS)
         DisplayCriteria.reset()
+        #endif
+        #if os(iOS)
+        // No more pictures from this player (it may take seconds to stop); the layer stays for the next one.
+        let bridge = frameBridge
+        frameBridge = nil
+        bridge?.detach()
+        let surface: UIView? = attached === pipView ? nil : attached
+        #else
+        let surface = attached
         #endif
         let box = UncheckedBox(old)
         return Task { @MainActor in
@@ -398,6 +573,9 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
             }
             // The last reference goes away here, after `stop` (releasing a stopped player is cheap).
             withExtendedLifetime(box) {}
+            #if os(iOS)
+            withExtendedLifetime(bridge) {} // VLC called into it until `stop` returned
+            #endif
             surface?.removeFromSuperview()
         }
     }
@@ -515,6 +693,335 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     func selectSubtitle(_ id: String?) {}
     #endif
 }
+
+#if os(iOS)
+extension VLCPlayerEngine: AVPictureInPictureControllerDelegate {
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                                restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        Task { @MainActor in
+            self.pipRestoring = true
+            completionHandler(true)
+        }
+    }
+
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        MainActor.assumeIsolated { self.pipEngaged = true }
+    }
+
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        Task { @MainActor in self.pipEngaged = false }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        Task { @MainActor in
+            self.pipEngaged = false
+            // Closed with the "X" (no restore): the stream must not stay open in the background.
+            if !self.pipRestoring { self.onPictureInPictureClosed?() }
+            self.pipRestoring = false
+        }
+    }
+}
+
+/// What the Picture in Picture window asks about the video it shows. It gets no timeline (an endless range, as a
+/// live stream has): play / pause only, the same for films and channels.
+extension VLCPlayerEngine: AVPictureInPictureSampleBufferPlaybackDelegate {
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
+        Task { @MainActor in
+            if playing { self.play() } else { self.pause() }
+            self.onStateChange?()
+        }
+    }
+
+    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
+        CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+    }
+
+    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { self.isPaused }
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                                didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
+                                                completion completionHandler: @escaping () -> Void) {
+        Task { @MainActor in
+            if self.duration > 0 { self.seek(to: max(0, self.currentTime + skipInterval.seconds)) }
+            completionHandler()
+        }
+    }
+}
+
+/// A view whose layer is the one Picture in Picture can show.
+final class SampleBufferView: UIView {
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+    var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer } // swiftlint:disable:this force_cast
+}
+
+/// libvlc's "video callbacks": instead of drawing, VLC hands every picture over. They are C functions of the VLC
+/// library that VLCKit does not show to Swift: looked up by name in the library that is loaded (they are part of
+/// libvlc's public interface, exported by MobileVLCKit). nil if a build of the library doesn't have them: the
+/// advanced player then simply has no Picture in Picture.
+private struct LibVLCVideo {
+    typealias Lock = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutableRawPointer?
+    typealias Unlock = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafePointer<UnsafeMutableRawPointer?>?) -> Void
+    typealias Display = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void
+    typealias Setup = @convention(c) (UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<UInt32>?,
+                                      UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>?) -> UInt32
+    typealias Cleanup = @convention(c) (UnsafeMutableRawPointer?) -> Void
+    typealias SetCallbacks = @convention(c) (UnsafeMutableRawPointer, Lock?, Unlock?, Display?, UnsafeMutableRawPointer?) -> Void
+    typealias SetFormatCallbacks = @convention(c) (UnsafeMutableRawPointer, Setup?, Cleanup?) -> Void
+    typealias GetSize = @convention(c) (UnsafeMutableRawPointer, UInt32, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<UInt32>) -> Int32
+
+    let setCallbacks: SetCallbacks
+    let setFormatCallbacks: SetFormatCallbacks
+    /// The size of the video as its file declares it (the callbacks are given the decoder's, which is padded).
+    let getSize: GetSize?
+
+    static let shared: LibVLCVideo? = {
+        let anyLoadedImage = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let callbacks = dlsym(anyLoadedImage, "libvlc_video_set_callbacks"),
+              let format = dlsym(anyLoadedImage, "libvlc_video_set_format_callbacks") else { return nil }
+        return LibVLCVideo(setCallbacks: unsafeBitCast(callbacks, to: SetCallbacks.self),
+                           setFormatCallbacks: unsafeBitCast(format, to: SetFormatCallbacks.self),
+                           getSize: dlsym(anyLoadedImage, "libvlc_video_get_size").map { unsafeBitCast($0, to: LibVLCVideo.GetSize.self) })
+    }()
+}
+
+/// Takes the pictures VLC decodes and shows them in a sample-buffer layer. VLC calls it from its own video thread:
+/// `setup` once the size of the video is known, then for every picture `lock` (where to write it), `unlock`
+/// (written) and `display` (now is its time). One bridge per VLC player; `detach` cuts it off from the layer.
+final class VLCFrameBridge: @unchecked Sendable {
+    static var isAvailable: Bool { LibVLCVideo.shared != nil }
+
+    /// Pictures larger than this (4K) are scaled down by VLC: converting them at full size would take the
+    /// processor more than a phone screen or the small window gives back.
+    private static let longestSide = 1920
+
+    private let renderer: AVSampleBufferVideoRenderer
+    private let lock = NSLock()
+    private var active = true
+    private var pool: CVPixelBufferPool?
+    /// Never handed to the layer: where a picture is written if the pool has nothing to give (VLC must get memory).
+    private var spare: CVPixelBuffer?
+    private var formatDescription: CMVideoFormatDescription?
+    /// The picture VLC is writing, or has written and not yet shown.
+    private var pending: CVPixelBuffer?
+    private var shown = false
+    /// The first picture reached the layer (called on VLC's thread).
+    var onFirstFrame: (() -> Void)?
+    /// "1920×1080": the size VLC was asked to deliver (for the log).
+    var pictureSize: String { lock.withLock { size } }
+    private var size = "?"
+    /// Width / height the picture must be shown with (see `VLCPlayerEngine.displayAspect`); 0 = as delivered.
+    /// VLC delivers the decoder's picture, which can be padded or have pixels that are not square: a picture
+    /// whose shape is off by more than a hair is redrawn with the right one (`reshaped`), because neither the
+    /// layer nor the Picture in Picture window looks at anything but the size of what they are given.
+    var displayAspect: Double {
+        get { lock.withLock { aspect } }
+        set { lock.withLock { aspect = newValue } }
+    }
+    private var aspect = 0.0
+    /// Where pictures of the wrong shape are redrawn, and the size it makes them.
+    private var reshapePool: CVPixelBufferPool?
+    private var reshapeSize = (width: 0, height: 0)
+    /// The libvlc player the pictures come from (alive as long as it sends any).
+    private var instance: UnsafeMutableRawPointer?
+
+    init(renderer: AVSampleBufferVideoRenderer) {
+        self.renderer = renderer
+    }
+
+    /// Before `play`: tells this VLC player to hand its pictures over instead of drawing them.
+    @MainActor
+    func attach(to player: VLCMediaPlayer) -> Bool {
+        guard let api = LibVLCVideo.shared else { return false }
+        // VLCKit's own (undeclared) way to the libvlc player behind a VLCMediaPlayer.
+        let accessor = NSSelectorFromString("libVLCMediaPlayer")
+        guard player.responds(to: accessor), let instance = player.perform(accessor)?.toOpaque() else { return false }
+        lock.withLock { self.instance = instance }
+        let me = Unmanaged.passUnretained(self).toOpaque() // kept alive by the engine until the player has stopped
+        api.setCallbacks(instance, vlcFrameLock, vlcFrameUnlock, vlcFrameDisplay, me)
+        api.setFormatCallbacks(instance, vlcFrameSetup, vlcFrameCleanup)
+        return true
+    }
+
+    /// The player is closing: whatever it still sends is dropped.
+    func detach() {
+        lock.withLock {
+            active = false
+            onFirstFrame = nil
+        }
+    }
+
+    fileprivate func setup(chroma: UnsafeMutablePointer<CChar>, width: UnsafeMutablePointer<UInt32>, height: UnsafeMutablePointer<UInt32>,
+                           pitches: UnsafeMutablePointer<UInt32>, lines: UnsafeMutablePointer<UInt32>) -> UInt32 {
+        var w = Int(width.pointee), h = Int(height.pointee)
+        guard w > 1, h > 1 else { return 0 }
+        // What arrives is the decoder's size, padding included (640×386 for a 640×360 video), and VLC stretches
+        // the picture over whatever is asked for here: ask for the size the video declares, when it is known
+        // and is this picture's (a little smaller at most; turned if the video is).
+        var asksDeclared = true
+        #if DEBUG
+        // Test hook: keep the padded size, so that the redraw in `reshaped` is what gives the picture its shape.
+        if ProcessInfo.processInfo.environment["STEPLAYER_DEMO_PIP_PADDED"] == "1" { asksDeclared = false }
+        #endif
+        if asksDeclared, let declared = LibVLCVideo.shared?.getSize, let instance = lock.withLock({ self.instance }) {
+            var dw: UInt32 = 0, dh: UInt32 = 0
+            if declared(instance, 0, &dw, &dh) == 0 {
+                if (dw > dh) != (w > h) { swap(&dw, &dh) }
+                if Int(dw) <= w, Int(dh) <= h, Int(dw) * 5 >= w * 4, Int(dh) * 5 >= h * 4 { w = Int(dw); h = Int(dh) }
+            }
+        }
+        let longest = max(w, h)
+        if longest > Self.longestSide {
+            let scale = Double(Self.longestSide) / Double(longest)
+            w = max(2, Int(Double(w) * scale) & ~1)
+            h = max(2, Int(Double(h) * scale) & ~1)
+        }
+        // BGRA, on an IOSurface (what the layer shows without another copy); a few rows of margin under the
+        // picture for converters that write whole blocks of lines.
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey: w,
+            kCVPixelBufferHeightKey: h,
+            kCVPixelBufferExtendedPixelsBottomKey: 32,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+        ]
+        var newPool: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &newPool)
+        var first: CVPixelBuffer?
+        if let newPool { CVPixelBufferPoolCreatePixelBuffer(nil, newPool, &first) }
+        guard let newPool, let first else { return 0 }
+        lock.withLock {
+            pool = newPool
+            spare = first
+            formatDescription = nil
+            reshapePool = nil
+            pending = nil
+            size = "\(w)×\(h)"
+        }
+        for (i, byte) in "BGRA".utf8.enumerated() { chroma[i] = CChar(bitPattern: byte) }
+        width.pointee = UInt32(w)
+        height.pointee = UInt32(h)
+        pitches[0] = UInt32(CVPixelBufferGetBytesPerRow(first))
+        lines[0] = UInt32(h)
+        return 1
+    }
+
+    fileprivate func lockFrame(_ planes: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
+        lock.withLock {
+            guard let pool, let spare else { return }
+            var fresh: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &fresh)
+            let buffer = fresh ?? spare
+            CVPixelBufferLockBaseAddress(buffer, [])
+            planes[0] = CVPixelBufferGetBaseAddress(buffer)
+            pending = buffer
+        }
+    }
+
+    fileprivate func unlockFrame() {
+        lock.withLock {
+            if let pending { CVPixelBufferUnlockBaseAddress(pending, []) }
+        }
+    }
+
+    fileprivate func display() {
+        let frame: (buffer: CVPixelBuffer, format: CMVideoFormatDescription, first: (() -> Void)?)? = lock.withLock {
+            guard active, let delivered = pending, delivered !== spare else { pending = nil; return nil }
+            pending = nil
+            let buffer = reshaped(delivered)
+            if formatDescription == nil || !CMVideoFormatDescriptionMatchesImageBuffer(formatDescription!, imageBuffer: buffer) {
+                formatDescription = nil
+                CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &formatDescription)
+            }
+            guard let format = formatDescription else { return nil }
+            let first = shown ? nil : onFirstFrame
+            shown = true
+            return (buffer, format, first)
+        }
+        guard let frame else { return }
+        // VLC calls `display` when the picture is due: shown at once, no timeline of its own.
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: frame.buffer, formatDescription: frame.format,
+                                                 sampleTiming: &timing, sampleBufferOut: &sample)
+        guard let sample else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(attachments) > 0 {
+            let first = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(first, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        // The layer asks for this when its pictures move to another place (the Picture in Picture window, back).
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { renderer.flush() }
+        renderer.enqueue(sample)
+        frame.first?()
+    }
+
+    /// The picture with the shape it must be shown with: itself if it already has it (within 1.5 %, which
+    /// nobody sees), otherwise a copy stretched to it. Called with the lock held.
+    private func reshaped(_ buffer: CVPixelBuffer) -> CVPixelBuffer {
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        guard aspect > 0, h > 0, abs(Double(w) / Double(h) / aspect - 1) > 0.015 else { return buffer }
+        var width = Int((Double(h) * aspect).rounded()) & ~1, height = h
+        if width > Self.longestSide {
+            width = Self.longestSide
+            height = Int((Double(width) / aspect).rounded()) & ~1
+        }
+        guard width > 1, height > 1 else { return buffer }
+        if reshapePool == nil || reshapeSize != (width, height) {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            reshapePool = nil
+            CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &reshapePool)
+            reshapeSize = (width, height)
+        }
+        var made: CVPixelBuffer?
+        if let reshapePool { CVPixelBufferPoolCreatePixelBuffer(nil, reshapePool, &made) }
+        guard let made else { return buffer }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        CVPixelBufferLockBaseAddress(made, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(made, [])
+            CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+        }
+        guard let from = CVPixelBufferGetBaseAddress(buffer), let to = CVPixelBufferGetBaseAddress(made) else { return buffer }
+        var source = vImage_Buffer(data: from, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+        var target = vImage_Buffer(data: to, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(made))
+        return vImageScale_ARGB8888(&source, &target, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError ? made : buffer
+    }
+}
+
+private func vlcBridge(_ opaque: UnsafeMutableRawPointer?) -> VLCFrameBridge? {
+    opaque.map { Unmanaged<VLCFrameBridge>.fromOpaque($0).takeUnretainedValue() }
+}
+
+private let vlcFrameSetup: LibVLCVideo.Setup = { opaque, chroma, width, height, pitches, lines in
+    guard let bridge = vlcBridge(opaque?.pointee), let chroma, let width, let height, let pitches, let lines else { return 0 }
+    return bridge.setup(chroma: chroma, width: width, height: height, pitches: pitches, lines: lines)
+}
+
+private let vlcFrameCleanup: LibVLCVideo.Cleanup = { _ in }
+
+private let vlcFrameLock: LibVLCVideo.Lock = { opaque, planes in
+    if let planes { vlcBridge(opaque)?.lockFrame(planes) }
+    return nil
+}
+
+private let vlcFrameUnlock: LibVLCVideo.Unlock = { opaque, _, _ in
+    vlcBridge(opaque)?.unlockFrame()
+}
+
+private let vlcFrameDisplay: LibVLCVideo.Display = { opaque, _ in
+    vlcBridge(opaque)?.display()
+}
+#endif
 
 #if canImport(MobileVLCKit) || canImport(TVVLCKit)
 extension VLCPlayerEngine: VLCMediaPlayerDelegate {

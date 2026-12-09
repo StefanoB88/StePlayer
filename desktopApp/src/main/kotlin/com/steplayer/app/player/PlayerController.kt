@@ -56,6 +56,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /** Media3's track type numbers, kept so the player screen ported from Android reads the same. */
 object C {
@@ -211,6 +212,8 @@ class PlayerController(
 
     private var openJob: Job? = null
     private var retryJob: Job? = null
+    /** Asking the server why the stream failed (before a retry is scheduled). */
+    private var diagnoseJob: Job? = null
     private var startJob: Job? = null
     private var startGeneration = 0
     private var zapJob: Job? = null
@@ -297,7 +300,14 @@ class PlayerController(
                 stopLocal()
                 releaseLease()
                 resumePositionMs = position
-                scope.launch { handleFailure(mapError(s)) }
+                // Asking the server what happened takes seconds. If the user moves on meanwhile (zap, another
+                // episode, retry), the answer is about a stream that is gone: it must not stop or restart the new one.
+                val generation = startGeneration
+                diagnoseJob?.cancel()
+                diagnoseJob = scope.launch {
+                    val err = mapError(s)
+                    if (generation == startGeneration && stream === s) handleFailure(err)
+                }
             }
             VlcEvent.Opening -> Unit
         }
@@ -443,6 +453,7 @@ class PlayerController(
         if (released) return
         val self = currentCoroutineContext()[Job]
         if (retryJob !== self) retryJob?.cancel()
+        if (diagnoseJob !== self) diagnoseJob?.cancel()
         if (startJob !== self) startJob?.cancel()
         stopLocal()
         releaseLease()
@@ -510,10 +521,21 @@ class PlayerController(
         }
     }
 
+    /**
+     * Gives the connection back. On the vlc thread, behind the stop that closes the stream ([stopLocal] comes first):
+     * the others (a waiting download) see the slot free only once libVLC has really closed its socket. The task holds
+     * this lease only, so it can never release a newer one.
+     */
     private fun releaseLease() {
-        lease?.release()
+        val l = lease
         lease = null
         leaseToken = null
+        if (l == null) return
+        try {
+            vlcExecutor.execute { l.release() }
+        } catch (e: RejectedExecutionException) {
+            l.release() // the vlc thread is gone (after release()): nothing is open any more
+        }
     }
 
     private fun stopLocal() {
@@ -530,6 +552,7 @@ class PlayerController(
     private fun cancelPending() {
         openJob?.cancel()
         retryJob?.cancel()
+        diagnoseJob?.cancel()
         startJob?.cancel()
         zapJob?.cancel()
         countdownJob?.cancel()
@@ -842,6 +865,7 @@ class PlayerController(
         flashBanner()
         openJob?.cancel()
         retryJob?.cancel()
+        diagnoseJob?.cancel()
         stopLocal()
         releaseLease()
         zapJob?.cancel()
@@ -1209,12 +1233,19 @@ class PlayerController(
         cancelPending()
         epgJob?.cancel()
         stopLocal()
-        releaseLease()
+        // Not releaseLease(): here it is close() that closes the connection (the stop queued above may find no
+        // player any more), so the lease goes back in the same task, after it.
+        val l = lease
+        lease = null
+        leaseToken = null
         released = true
         val p = player
         player = null
         _playerFlow.value = null
-        vlcExecutor.execute { runCatching { p?.close() } }
+        vlcExecutor.execute {
+            runCatching { p?.close() }
+            l?.release()
+        }
         vlcExecutor.shutdown()
     }
 

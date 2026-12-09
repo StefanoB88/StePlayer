@@ -83,6 +83,41 @@ protocol PlayerEngine: AnyObject {
     func needsOtherEngine(forAudio id: String) -> Bool
     func selectAudio(_ id: String)
     func selectSubtitle(_ id: String?)
+    /// How the picture sits in the player ("Formato", the pinch): `AspectMode` raw value. 0 the whole picture,
+    /// 1 stretched to the screen, 2 cropped to fill it. Kept by the engine for the stream it opens next.
+    func setAspect(_ mode: Int)
+
+    #if os(iOS)
+    /// Whether this engine's video can go to Picture in Picture, now or after a reopen.
+    var pictureInPicture: PictureInPictureSupport { get }
+    /// Picture in Picture is on (or starting) with this engine's video.
+    var isPictureInPictureActive: Bool { get }
+    /// Asked before `load`: the stream is drawn where Picture in Picture can take it (see `.afterReopen`).
+    var rendersForPictureInPicture: Bool { get set }
+    /// The first picture of a stream opened with `rendersForPictureInPicture` is on screen.
+    var onPictureInPictureReady: (() -> Void)? { get set }
+    /// The Picture in Picture window was closed with its ✕ (not brought back to the app): the player must close.
+    var onPictureInPictureClosed: (() -> Void)? { get set }
+    func startPictureInPicture()
+    /// The player is closing for good: no Picture in Picture window is left behind.
+    func endPictureInPicture()
+    #endif
+}
+
+#if os(iOS)
+enum PictureInPictureSupport {
+    /// `startPictureInPicture()` works now.
+    case ready
+    /// The engine can, once the stream is opened again with `rendersForPictureInPicture` (the advanced player
+    /// normally draws with VLC's own view, which Picture in Picture can't show).
+    case afterReopen
+    /// Not on this device, or not with this engine.
+    case unavailable
+}
+#endif
+
+extension PlayerEngine {
+    func setAspect(_ mode: Int) {}
 }
 
 /// The audio list as the player shows it: EVERY track the stream carries, named with the shared rules

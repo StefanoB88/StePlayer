@@ -76,6 +76,8 @@ class StePlayerApp : Application(), SingletonImageLoader.Factory, WorkConfigurat
     val playbackHttp: OkHttpClient by lazy {
         // newBuilder(): shares the TLS setup of [okHttp] (building an SSLContext costs ~150 ms).
         okHttp.newBuilder()
+            // Its own dispatcher: [closePlaybackConnections] cancels the calls of the player only (not the images).
+            .dispatcher(okhttp3.Dispatcher())
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -83,6 +85,19 @@ class StePlayerApp : Application(), SingletonImageLoader.Factory, WorkConfigurat
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    /**
+     * Closes NOW every connection the player has open towards the provider. Stopping the player closes them too,
+     * but only when its loading thread gets to it: one blocked in a read from a server that has stopped answering
+     * stays connected until the read times out (20 s), and to a provider that allows one connection that is an
+     * account still "busy" when the next content asks for its own. Cancelling the call closes the socket at once.
+     */
+    fun closePlaybackConnections() {
+        runCatching {
+            playbackHttp.dispatcher.cancelAll()
+            playbackHttp.connectionPool.evictAll()
+        }
     }
 
     val isTv: Boolean by lazy {

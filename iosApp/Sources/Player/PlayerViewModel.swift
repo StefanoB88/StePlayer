@@ -74,6 +74,13 @@ final class PlayerViewModel {
     /// The downloaded file being played (nil = streaming): the seek bar previews its frames.
     private(set) var localFile: URL?
     @ObservationIgnored private var forceVLC = false
+    #if os(iOS)
+    /// Picture in Picture was asked for while the advanced player (VLC) was playing: from then on, and until the
+    /// player closes, its streams are opened the way Picture in Picture can show (`rendersForPictureInPicture`).
+    @ObservationIgnored private var pipRendering = false
+    /// That reopen is under way: Picture in Picture starts with its first picture (asked at this time).
+    @ObservationIgnored private var pipPendingSince: Date?
+    #endif
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var zapTask: Task<Void, Never>?
@@ -362,6 +369,8 @@ final class PlayerViewModel {
         #if os(iOS)
         if let av = engine as? AVPlayerEngine {
             pip = av.isPictureInPictureActive ? "true" : (av.pipController == nil ? "unsupported" : "false(possible=\(av.pipController?.isPictureInPicturePossible ?? false))")
+        } else if let engine {
+            pip = engine.isPictureInPictureActive ? "true" : "false(\(engine.pictureInPicture))"
         }
         #endif
         let kind = engine == nil ? "none" : (engine is AVPlayerEngine ? "AVPlayer" : "VLC")
@@ -513,10 +522,42 @@ final class PlayerViewModel {
         backgroundCloseTask = nil
         backgroundPause = nil
         #endif
+        #if os(iOS)
+        pipPendingSince = nil
+        engine?.endPictureInPicture()
+        #endif
         teardown()
         lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
         lifecycleObservers = []
     }
+
+    #if os(iOS)
+    // MARK: Picture in Picture
+
+    /// The Picture in Picture button. False = not possible with this video on this device (the button says why).
+    /// With the advanced player the stream is first opened again, drawn where Picture in Picture can take it
+    /// (a few seconds, at the same position): the window opens with its first picture.
+    func requestPictureInPicture() -> Bool {
+        guard let engine, !isClosed else { return false }
+        switch engine.pictureInPicture {
+        case .ready:
+            engine.startPictureInPicture()
+            return true
+        case .afterReopen:
+            guard failure == nil, busy == nil, retryCountdown == nil else { return false }
+            if pipPendingSince != nil { return true } // already on its way
+            PlaybackErrorText.note("Picture in Picture asked with the advanced player: reopening the stream on its layer")
+            pipRendering = true
+            pipPendingSince = Date()
+            saveProgress()
+            if !isLive && currentTime > 1 { resumeAt = currentTime }
+            Task { await start() }
+            return true
+        case .unavailable:
+            return false
+        }
+    }
+    #endif
 
     private func revokedByAnotherPlayer(acquiredBy token: Int) {
         // The lease of a start that was already superseded (a zap, a retry, the background): that start gives it
@@ -591,6 +632,19 @@ final class PlayerViewModel {
         // Development only: `STEPLAYER_DEMO_FORCE_VLC=1` proves the VLC engine on the simulator.
         if ProcessInfo.processInfo.environment["STEPLAYER_DEMO_FORCE_VLC"] == "1" { wantsVLC = true }
         #endif
+        #if DEBUG && os(iOS)
+        // Development only: `STEPLAYER_DEMO_PIP_LAYER=1` opens the advanced player on the Picture in Picture layer
+        // from the start (the iPhone simulator has no Picture in Picture to ask for it).
+        if ProcessInfo.processInfo.environment["STEPLAYER_DEMO_PIP_LAYER"] == "1" { pipRendering = true }
+        #endif
+        #if os(iOS)
+        // Picture in Picture running on the advanced player's layer: the new stream (a retry, the next episode)
+        // goes to that same engine, whatever its format (VLC plays what AVPlayer plays too).
+        let vlcPipEngine: PlayerEngine? = engine.flatMap { !($0 is AVPlayerEngine) && $0.isPictureInPictureActive ? $0 : nil }
+        if vlcPipEngine != nil { wantsVLC = true }
+        #else
+        let vlcPipEngine: PlayerEngine? = nil
+        #endif
         #if os(iOS)
         if wantsVLC, VLCSupport.isAvailable, pipEngine != nil, UIApplication.shared.applicationState == .background {
             // Only VLC can play this one, and VLC has no Picture in Picture: opened now, with the app in background,
@@ -603,7 +657,10 @@ final class PlayerViewModel {
         #endif
         let newEngine: PlayerEngine
         var s = stream
-        if wantsVLC, let vlc = VLCSupport.makeEngine() {
+        if wantsVLC, let vlc = vlcPipEngine ?? VLCSupport.makeEngine() {
+            #if os(iOS)
+            vlc.rendersForPictureInPicture = pipRendering
+            #endif
             newEngine = vlc
             s = EngineRouting.tsVariant(of: stream) ?? stream // VLC plays live as MPEG-TS, the format Android uses
         } else {
@@ -645,10 +702,17 @@ final class PlayerViewModel {
         newEngine.subtitleStyle = settings?.subtitleStyle
         if newEngine.supportsDelays { newEngine.setDelays(audioMs: audioDelayMs, subtitleMs: subtitleDelayMs) }
         #if os(iOS)
-        (newEngine as? AVPlayerEngine)?.onPictureInPictureClosed = { [weak self] in
+        newEngine.onPictureInPictureClosed = { [weak self] in
             guard let self, self.engineGeneration == gen else { return }
             self.close()
             self.shouldDismiss = true
+        }
+        newEngine.onPictureInPictureReady = { [weak self, weak newEngine] in
+            // The stream reopened for Picture in Picture shows its first picture: now the window can open.
+            guard let self, let newEngine, self.engine === newEngine, !self.isClosed, self.pipPendingSince != nil else { return }
+            self.pipPendingSince = nil
+            guard UIApplication.shared.applicationState == .active else { return }
+            newEngine.startPictureInPicture()
         }
         #endif
         (newEngine as? AVPlayerEngine)?.listsUnplayableAudio = !audioSwitchFailed
@@ -812,7 +876,7 @@ final class PlayerViewModel {
         #if os(iOS)
         // Picture in Picture has no room for the countdown prompt: the next episode follows at once, instead of
         // 8 s of the last frame.
-        if nextEpisode != nil, !nextEpisodeDeclined, let av = engine as? AVPlayerEngine, av.isPictureInPictureActive {
+        if nextEpisode != nil, !nextEpisodeDeclined, engine?.isPictureInPictureActive == true {
             playNextEpisode()
             return
         }
@@ -1085,6 +1149,14 @@ final class PlayerViewModel {
         if UIApplication.shared.isIdleTimerDisabled != keepsScreenAwake { UIApplication.shared.isIdleTimerDisabled = keepsScreenAwake }
         let streaming = isStreaming
         syncEngineState()
+        #if os(iOS)
+        // The stream reopened for Picture in Picture never showed a picture (or could not be drawn on its layer):
+        // the request is dropped, so the window doesn't open by itself much later.
+        if let since = pipPendingSince, Date().timeIntervalSince(since) > 20 || engine.pictureInPicture == .unavailable {
+            pipPendingSince = nil
+            delayNotice = "Picture in picture non è disponibile per questo video"
+        }
+        #endif
         var t = engine.currentTime
         if let target = seekTarget {
             // Keep showing the target until the engine's clock arrives there (or the seek clearly gave up).
@@ -1480,6 +1552,7 @@ final class PlayerViewModel {
         guard !isClosed else { return }
         #if os(iOS)
         if let av = engine as? AVPlayerEngine, av.isPictureInPictureActive || av.isExternalPlaybackActive { return }
+        if engine?.isPictureInPictureActive == true { return } // the advanced player's Picture in Picture
         // iPhone / iPad: a stream that is loaded stays loaded and is only paused.
         if pauseForBackground() { return }
         // The countdown at the end of an episode would open the next one with the app in background: it starts

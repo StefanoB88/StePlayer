@@ -120,10 +120,10 @@ export function homeTab(switchTab: (tab: TabId) => void): Tab {
       if (it.isSeries) {
         buttons.appendChild(primaryButton(t('Episodi'), () => actions.openSeries(it.sourceId, it.id), 'video_library'));
       } else {
-        buttons.appendChild(primaryButton(t('Guarda ora'), async () => {
+        buttons.appendChild(primaryButton(t('Guarda ora'), () => actions.launch(async () => {
           const m = await core.catalog.movie(it.sourceId, it.id);
           if (m) actions.playMovie(m, 0);
-        }, 'play_arrow'));
+        }), 'play_arrow'));
         buttons.appendChild(secondaryButton(t('Dettagli'), () => actions.openMovie(it.sourceId, it.id), 'info'));
       }
       if (hadFocus) zone.enter(null, null);

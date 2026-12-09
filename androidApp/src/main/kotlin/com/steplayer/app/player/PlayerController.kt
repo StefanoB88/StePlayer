@@ -577,6 +577,8 @@ class PlayerController(
         stopScrubbing()
         exo.stop()
         exo.clearMediaItems()
+        // Whatever the old stream still had open is closed before anything new is asked of the provider.
+        app.closePlaybackConnections()
     }
 
     private fun cancelPending() {
@@ -757,7 +759,13 @@ class PlayerController(
                 launchStart(s, position)
                 return
             }
-            scope.launch { handleFailure(mapError(error, s)) }
+            // Asking the server what happened takes seconds. If the user moves on meanwhile (zap, another episode,
+            // closing the player), the answer is about a stream that is gone: it must not stop or restart the new one.
+            val generation = startGeneration
+            scope.launch {
+                val err = mapError(error, s)
+                if (generation == startGeneration && stream === s) handleFailure(err)
+            }
         }
     }
 

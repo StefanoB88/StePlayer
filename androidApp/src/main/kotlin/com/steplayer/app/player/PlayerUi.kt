@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -101,6 +102,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.platform.LocalDensity
 import com.steplayer.shared.playback.AcquireResult
@@ -182,6 +194,28 @@ fun PlayerScreen(
     BackHandler(enabled = locked) { unlockTaps++ }
 
     var seekBurst by remember { mutableStateOf<SeekBurst?>(null) }
+
+    // Two fingers on the video (phones and tablets): apart = the picture fills the screen (cropped), together =
+    // the whole picture again. Same setting as "Formato" in the menu; the label says which one it is now.
+    var zoomHint by remember { mutableStateOf<Int?>(null) }
+    var zoomHints by remember { mutableIntStateOf(0) }
+    LaunchedEffect(zoomHints) { if (zoomHint != null) { delay(1_300); zoomHint = null } }
+    val onPinch: (Boolean) -> Unit = { zoomIn ->
+        controller.setAspect(if (zoomIn) 2 else 0)
+        zoomHint = if (zoomIn) R.string.zoom_to_fill else R.string.zoom_original
+        zoomHints++
+    }
+
+    // Brightness (phones and tablets): the bar on the left of the controls. Only this screen's window is changed,
+    // so the device's own setting is untouched and comes back by itself when the player closes. Below 0 = the
+    // bar was never moved (the system's brightness). Not in Picture in Picture: that window is over other apps.
+    var brightness by rememberSaveable { mutableFloatStateOf(-1f) }
+    val window = (LocalContext.current as? android.app.Activity)?.window
+    LaunchedEffect(window, brightness, ui.inPip) {
+        val w = window ?: return@LaunchedEffect
+        val wanted = if (brightness < 0f || ui.inPip) android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else brightness
+        if (w.attributes.screenBrightness != wanted) w.attributes = w.attributes.apply { screenBrightness = wanted }
+    }
     val drawerOpen by rememberUpdatedState(ui.drawerOpen)
     val onVideoTap = remember(controller) { { if (drawerOpen) controller.setDrawer(false) else controller.toggleControls() } }
 
@@ -229,9 +263,22 @@ fun PlayerScreen(
                     } else {
                         Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onVideoTap() }
                     },
-                ),
+                )
+                // Last = first to see the touches: with two fingers down it keeps them from the tap and swipe above.
+                .then(if (!isTv && !locked && !ui.inPip) Modifier.pinchToZoom(onPinch) else Modifier),
         )
         if (!isTv && !ui.inPip) SeekBurstIndicator(seekBurst, onDone = { seekBurst = null })
+
+        zoomHint?.let { hint ->
+            Text(
+                stringResource(hint),
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 24.dp)
+                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
 
         if (ui.castDevice != null) CastingOverlay(ui)
 
@@ -273,6 +320,8 @@ fun PlayerScreen(
                     ui, loading, now, controller, isTv, onBack, onPip,
                     onLock = { locked = true; unlockTaps++; controller.hideControls() },
                     onSheet = { sheet = it; controller.userInteraction() },
+                    brightness = brightness,
+                    onBrightness = { brightness = it; controller.showControls() },
                 )
             }
             AnimatedVisibility(
@@ -455,16 +504,22 @@ private fun Controls(
     onPip: (() -> Unit)?,
     onLock: () -> Unit,
     onSheet: (Sheet) -> Unit,
+    brightness: Float,
+    onBrightness: (Float) -> Unit,
 ) {
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (isTv) runCatching { playFocus.requestFocus() } }
 
-    Box(Modifier.fillMaxSize()) {
+    // Heights of the top bar and of the bottom block (px): the brightness bar gets what is left between them.
+    var topHeight by remember { mutableIntStateOf(0) }
+    var bottomHeight by remember { mutableIntStateOf(0) }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         // Top bar: leaving and the title on the left; on the right only the three buttons that act on the screen
         // itself (cast, picture in picture, lock), so they are always all there, whatever the width and the title.
         // Everything else is in the row of named actions at the bottom.
         Row(
-            Modifier.fillMaxWidth().background(TopScrim).padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth().onSizeChanged { topHeight = it.height }.background(TopScrim).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RoundIconButton(if (isTv) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Close, stringResource(if (isTv) R.string.back else R.string.close), onBack, tint = Color.White)
@@ -513,11 +568,90 @@ private fun Controls(
 
         // Bottom: seek bar (VOD) or EPG info (live), then the named actions.
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomScrim).padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 10.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomHeight = it.height }.background(BottomScrim).padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 10.dp),
         ) {
             if (ui.isLive) LiveInfo(ui, now) else SeekBar(ui, controller)
             Spacer(Modifier.height(6.dp))
             ActionRow(playerActions(ui, controller, onSheet))
+        }
+
+        // Brightness: a vertical bar on the left, under the close button, in the room between the top bar and the
+        // bottom block. Not on a TV, and not in a window too narrow to keep it clear of the −10 s button (or too
+        // short to leave a bar worth dragging).
+        if (!isTv && maxWidth >= 420.dp && topHeight > 0 && bottomHeight > 0) {
+            val top = with(LocalDensity.current) { topHeight.toDp() }
+            val bottom = with(LocalDensity.current) { bottomHeight.toDp() }
+            // 42 dp: the sun (22) and the 10 dp of touch area above and below the track.
+            val track = (maxHeight - top - bottom - 42.dp).coerceAtMost(150.dp)
+            if (track >= 56.dp) {
+                BrightnessBar(
+                    brightness, onBrightness, trackHeight = track,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 16.dp, top = top, bottom = bottom),
+                )
+            }
+        }
+    }
+}
+
+/** 0.02 and not 0: at 0 some screens go fully black, and the bar that brings the light back with them. */
+private const val MIN_BRIGHTNESS = 0.02f
+
+/** The screen's brightness now (0..1) when the bar was never moved: the system's setting, as far as it can be read. */
+private fun systemBrightness(context: android.content.Context): Float = runCatching {
+    val value = android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
+    // 255 on most devices; some use a wider range and say so in this (non public) resource.
+    val res = android.content.res.Resources.getSystem()
+    val id = res.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    val max = (if (id != 0) res.getInteger(id) else 255).coerceAtLeast(1)
+    (value.toFloat() / max).coerceIn(MIN_BRIGHTNESS, 1f)
+}.getOrDefault(0.5f)
+
+/**
+ * The sun and, under it, a vertical bar filled from the bottom up to the brightness: touch or drag it to change it.
+ * The bar's position is the perceived brightness (the square root of the screen's, which is linear): equal steps of
+ * the finger look like equal steps of light, instead of all the change being in the bottom fifth.
+ */
+@Composable
+private fun BrightnessBar(brightness: Float, onChange: (Float) -> Unit, trackHeight: androidx.compose.ui.unit.Dp, modifier: Modifier) {
+    val context = LocalContext.current
+    val current = if (brightness >= 0f) brightness else remember { systemBrightness(context) }
+    val level = kotlin.math.sqrt(current.coerceIn(0f, 1f))
+    val set by rememberUpdatedState { l: Float -> onChange((l.coerceIn(0f, 1f).let { it * it }).coerceIn(MIN_BRIGHTNESS, 1f)) }
+    val label = stringResource(R.string.brightness)
+    Column(
+        modifier
+            .width(44.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(level, 0f..1f)
+                setProgress { set(it); true }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(Icons.Rounded.LightMode, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        Box(
+            Modifier
+                .width(44.dp)
+                .height(trackHeight + 20.dp)
+                .pointerInput(Unit) {
+                    // 10 dp above and below the track are still the bar (the ends are easy to reach).
+                    val inset = 10.dp.toPx()
+                    fun at(y: Float) = set(1f - (y - inset) / (size.height - 2 * inset))
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        at(down.position.y)
+                        drag(down.id) { it.consume(); at(it.position.y) }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.width(5.dp).height(trackHeight).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.25f)),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Box(Modifier.fillMaxWidth().fillMaxHeight(level).background(Color.White))
+            }
         }
     }
 }
@@ -934,6 +1068,34 @@ private fun Modifier.verticalSwipeToZap(controller: PlayerController): Modifier 
 }
 
 /** On-screen remote number entry: "2 0 1 _". */
+/**
+ * Pinch on the video, as in the video apps people know: [onZoom] once per gesture, true when the fingers moved
+ * apart (zoom in), false when they came together. While two fingers are down their moves are consumed, so the
+ * same gesture is not also a tap, a double tap or a swipe to the next channel.
+ */
+@Composable
+private fun Modifier.pinchToZoom(onZoom: (Boolean) -> Unit): Modifier {
+    val zoom by rememberUpdatedState(onZoom)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var scale = 1f
+            var decided = false
+            do {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } >= 2) {
+                    scale *= event.calculateZoom()
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    if (!decided && (scale > 1.2f || scale < 0.83f)) {
+                        decided = true
+                        zoom(scale > 1f)
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+}
+
 @Composable
 private fun NumberEntry(digits: String, modifier: Modifier) {
     val shown = (digits.toList().joinToString(" ") + if (digits.length < 4) " _" else "").trim()

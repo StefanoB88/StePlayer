@@ -76,6 +76,9 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
     }
     lastSave.current = Date.now();
   }, [core, current]);
+  // For the cleanup that runs once, when the player closes: the item playing then, not the one it was opened with.
+  const saveProgressRef = useRef(saveProgress);
+  saveProgressRef.current = saveProgress;
 
   /** Resolves the stream of `r` and opens it (after a channel change, a retry or coming back from background). */
   const start = useCallback(async (r: PlayRequest) => {
@@ -90,11 +93,15 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
       if (!startMs && r.kind !== 'live') {
         const p = await core.library.progress(r.kind === 'movie' ? r.movie.sourceId : r.episode.sourceId, r.kind === 'movie' ? 'MOVIE' : 'EPISODE', r.kind === 'movie' ? r.movie.id : r.episode.id).catch(() => null);
         if (p && p.positionMs > 30_000 && !(p.durationMs > 0 && p.positionMs / p.durationMs >= 0.95)) startMs = p.positionMs;
+        // Closed or sent to background during this read: opening now would start a stream that nothing closes.
+        if (t !== token.current) return;
       }
       if (surface.current) engine.current.attachSurface(surface.current);
       clearStartTimer();
       startTimer.current = setTimeout(() => {
         if (t !== token.current) return;
+        // Close it: otherwise it goes on connecting behind the message, and may even start playing under it.
+        engine.current.stop().catch(() => undefined);
         setBuffering(false);
         setError({ ...core.playback.errors.timeout(), message: 'Il contenuto non parte. Controlla la connessione o riprova più tardi.' });
       }, 25_000);
@@ -106,6 +113,7 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
       }
     } catch (e) {
       if (t !== token.current) return;
+      engine.current.stop().catch(() => undefined); // e.g. the previous channel, still playing behind the message
       setError({ kind: 'UNKNOWN', title: 'Impossibile riprodurre il contenuto', message: (e as Error).message || 'Riprova tra qualche istante.', retryable: true } as PlaybackError);
     }
   }, [core]);
@@ -124,6 +132,8 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
       e.on('ended', () => { saveProgress(true); if (!isLive) nav.pop(); }),
       e.on('error', async () => {
         clearStartTimer();
+        // Connection closed before anything else: neither the wait for the retry nor the error screen keeps it open.
+        e.stop().catch(() => undefined);
         const t = token.current;
         const err = core.playback.errors.network();
         const delay = retry.current.nextDelayMs(err);
@@ -140,7 +150,7 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
   useEffect(() => {
     armHide();
     const e = engine.current;
-    return () => { saveProgress(); token.current++; clearStartTimer(); e.release(); if (hideTimer.current) clearTimeout(hideTimer.current); };
+    return () => { saveProgressRef.current(); token.current++; clearStartTimer(); e.release(); if (hideTimer.current) clearTimeout(hideTimer.current); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -187,7 +197,7 @@ export function PlayerScreen({ req }: { req: PlayRequest }) {
     show();
     if (!ep || current.kind !== 'episode' || ep.id === current.episode.id) return;
     saveProgress();
-    engine.current.pause();
+    engine.current.stop().catch(() => undefined); // closed, not paused: the new episode never finds the old connection open
     lastSave.current = Date.now(); // nothing is saved for the new episode until it has its own position
     resumeAt.current = 0;
     retry.current.reset();
