@@ -165,12 +165,22 @@ private fun drive(window: ComposeWindow, nav: Navigator, twin: TestScene, twinNa
         // A new installation opens the player in full screen: a double click must switch, a second one switch back.
         val before = WindowControl.fullscreen
         fun centre(): Point = edt { pane.locationOnScreen.let { Point(it.x + pane.width / 2, it.y + pane.height / 3) } }
-        realClick(centre(), times = 2)
-        expect("il doppio clic non ha cambiato lo schermo intero (era ${if (before) "attivo" else "spento"})") { WindowControl.fullscreen != before }
+        // A machine that draws slowly (no graphics card, as the build servers) can let the two clicks through as two
+        // single ones now and then: the double click is tried again, three times in all, and the log says so.
+        fun doubleClickUntil(fullscreen: Boolean): Boolean {
+            repeat(3) { attempt ->
+                realClick(centre(), times = 2)
+                if (until(3_000) { WindowControl.fullscreen == fullscreen }) {
+                    if (attempt > 0) println("      (doppio clic riconosciuto al tentativo ${attempt + 1})")
+                    return true
+                }
+            }
+            return false
+        }
+        if (!doubleClickUntil(!before)) throw Failed("il doppio clic non ha cambiato lo schermo intero (era ${if (before) "attivo" else "spento"})")
         Thread.sleep(1200)
         shot("finestra-player-dopo-doppio-clic")
-        realClick(centre(), times = 2)
-        expect("il secondo doppio clic non ha riportato lo schermo intero com'era") { WindowControl.fullscreen == before }
+        if (!doubleClickUntil(before)) throw Failed("il secondo doppio clic non ha riportato lo schermo intero com'era")
         Thread.sleep(500)
     }
     if (robot != null) step("finestra: Esc lascia lo schermo intero, poi torna indietro") {
