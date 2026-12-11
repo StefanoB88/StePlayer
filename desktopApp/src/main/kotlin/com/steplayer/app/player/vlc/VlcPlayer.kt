@@ -5,81 +5,222 @@ import com.steplayer.shared.settings.SubtitleBackground
 import com.steplayer.shared.settings.SubtitleColor
 import com.steplayer.shared.settings.SubtitleEdge
 import com.steplayer.shared.settings.SubtitleStyle
+import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
-import org.jetbrains.skia.Bitmap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Data
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Decoded video frames shared between libVLC's video thread and the UI, without copies on the way in: VLC writes each
- * picture straight into one of three Skia bitmaps (BGRA, VLC "RV32"), the UI turns the newest one into an image.
- * Three buffers so VLC always has a free one while the UI reads the latest.
+ * One pinned I420 video frame backed directly by native [Data] buffers written by libVLC (zero CPU copy).
+ * Always [close] when replaced or when the video surface leaves composition so its slot returns to the ring.
+ */
+class VideoFrame internal constructor(
+    val frameId: Long,
+    val width: Int,
+    val height: Int,
+    val y: Image,
+    val u: Image,
+    val v: Image,
+    private val onRelease: () -> Unit,
+) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+    val isClosed: Boolean get() = closed.get()
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        y.close()
+        u.close()
+        v.close()
+        onRelease()
+    }
+}
+
+/**
+ * Decoded I420 (YUV 4:2:0) video frames shared between libVLC's video thread and the UI with zero CPU copies:
+ * libVLC writes Y, U and V planes straight into one of four 64-byte-aligned native [Data] slots, and the UI wraps
+ * the newest slot as three zero-copy GRAY_8 Skia images converted to RGB on the GPU ([YuvShader]).
+ *
+ * Four slots guarantee libVLC always has a free write buffer while the UI holds the displayed frame pinned across
+ * redraws without copying pixels.
  */
 class VideoFrames {
     private val lock = Object()
-    private var bitmaps: Array<Bitmap>? = null
-    private var addrs = LongArray(0)
-    private var latest = -1
-    private var reading = -1
-    private var writing = -1
+    private var pool: FramePool? = null
+    private val _frameTick = MutableStateFlow(0L)
 
     @Volatile var width = 0; private set
     @Volatile var height = 0; private set
-    /** Bumped on every new picture: the video surface redraws when it changes. */
+    /** Bumped on every new picture or clear: the video surface redraws only when it changes. */
     val counter = AtomicLong()
+    /** Conflated, multi-consumer frame counter flow for event-driven UI redraws (0 wakeups when paused). */
+    val frameTick: StateFlow<Long> = _frameTick.asStateFlow()
 
-    internal fun setup(w: Int, h: Int) = synchronized(lock) {
+    internal class Slot(
+        val index: Int,
+        val yData: Data,
+        val uData: Data,
+        val vData: Data,
+        val yPtr: Pointer,
+        val uPtr: Pointer,
+        val vPtr: Pointer,
+    ) {
+        fun close() {
+            yData.close()
+            uData.close()
+            vData.close()
+        }
+    }
+
+    internal class FramePool(val width: Int, val height: Int) {
+        val uvWidth: Int = (width + 1) / 2
+        val uvHeight: Int = (height + 1) / 2
+        val yPitch: Int = align64(width)
+        val uvPitch: Int = align64(uvWidth)
+        val yInfo = ImageInfo(width, height, ColorType.GRAY_8, ColorAlphaType.OPAQUE)
+        val uvInfo = ImageInfo(uvWidth, uvHeight, ColorType.GRAY_8, ColorAlphaType.OPAQUE)
+
+        val slots: Array<Slot> = Array(SLOTS) { i ->
+            val ySize = yPitch * height
+            val uvSize = uvPitch * uvHeight
+            val yData = Data.makeUninitialized(ySize)
+            val uData = Data.makeUninitialized(uvSize)
+            val vData = Data.makeUninitialized(uvSize)
+            val yPtr = Pointer(yData.writableData()).also { it.setMemory(0L, ySize.toLong(), 16.toByte()) }
+            val uPtr = Pointer(uData.writableData()).also { it.setMemory(0L, uvSize.toLong(), 128.toByte()) }
+            val vPtr = Pointer(vData.writableData()).also { it.setMemory(0L, uvSize.toLong(), 128.toByte()) }
+            Slot(i, yData, uData, vData, yPtr, uPtr, vPtr)
+        }
+
+        var refs = 1 // 1 owned by VideoFrames; each pinned VideoFrame adds 1
+        var latest = -1
+        var writingMask = 0
+        var lastWriting = -1
+        val pinCounts = IntArray(SLOTS)
+
+        fun releaseRefLocked() {
+            refs--
+            if (refs <= 0) slots.forEach { it.close() }
+        }
+    }
+
+    internal fun setup(w: Int, h: Int): FramePool = synchronized(lock) {
         freeLocked()
-        val info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-        val bs = Array(3) { Bitmap().apply { allocPixels(info, w * 4) ; erase(0xFF000000.toInt()) } }
-        bitmaps = bs
-        addrs = LongArray(3) { bs[it].peekPixels()!!.addr }
-        width = w; height = h
-        latest = -1; reading = -1; writing = -1
+        val p = FramePool(w, h)
+        pool = p
+        width = w
+        height = h
+        p
     }
 
-    /** Called by VLC before decoding a picture: the buffer it may write. */
-    internal fun lockBuffer(): Long = synchronized(lock) {
-        val i = (0 until 3).first { it != latest && it != reading }
-        writing = i
-        addrs[i]
+    /** Called by VLC before decoding a picture: returns a free slot it may write into. */
+    internal fun lockBuffer(): Slot? = synchronized(lock) {
+        val p = pool ?: return null
+        var idx = -1
+        for (i in 0 until SLOTS) {
+            if ((p.writingMask and (1 shl i)) == 0 && i != p.latest && p.pinCounts[i] == 0) {
+                idx = i
+                break
+            }
+        }
+        if (idx < 0) {
+            for (i in 0 until SLOTS) {
+                if ((p.writingMask and (1 shl i)) == 0 && p.pinCounts[i] == 0) {
+                    idx = i
+                    break
+                }
+            }
+        }
+        if (idx < 0) {
+            for (i in 0 until SLOTS) {
+                if ((p.writingMask and (1 shl i)) == 0) {
+                    idx = i
+                    break
+                }
+            }
+        }
+        if (idx < 0) idx = 0
+        p.writingMask = p.writingMask or (1 shl idx)
+        p.lastWriting = idx
+        p.slots[idx]
     }
 
-    internal fun displayed() {
-        synchronized(lock) { if (writing >= 0) { latest = writing; writing = -1 } }
-        counter.incrementAndGet()
-    }
-
-    /** The newest picture as a Skia image (a copy the UI owns), or null before the first frame. */
-    fun snapshot(): Image? {
-        val bmp: Bitmap
+    internal fun displayed(slotIndex: Int = -1) {
         synchronized(lock) {
-            val bs = bitmaps ?: return null
-            if (latest < 0) return null
-            reading = latest
-            bmp = bs[reading]
+            val p = pool ?: return
+            val idx = if (slotIndex in 0 until SLOTS) slotIndex else p.lastWriting
+            if (idx in 0 until SLOTS) {
+                p.writingMask = p.writingMask and (1 shl idx).inv()
+                p.latest = idx
+            }
         }
-        return try {
-            bmp.notifyPixelsChanged()
-            Image.makeFromBitmap(bmp)
-        } finally {
-            synchronized(lock) { reading = -1 }
+        _frameTick.value = counter.incrementAndGet()
+    }
+
+    /**
+     * Returns the newest zero-copy [VideoFrame]. If [current] already matches the latest published frame,
+     * returns [current] directly with zero allocations and zero GPU texture churn.
+     * When a different [VideoFrame] (or null) is returned, the caller must [VideoFrame.close] the old [current].
+     */
+    fun acquireLatest(current: VideoFrame?): VideoFrame? {
+        val id = counter.get()
+        if (current != null && !current.isClosed && current.frameId == id) return current
+        return synchronized(lock) {
+            val p = pool ?: return null
+            val idx = p.latest
+            if (idx < 0) return null
+            val liveId = counter.get()
+            if (current != null && !current.isClosed && current.frameId == liveId) return current
+            val slot = p.slots[idx]
+            p.pinCounts[idx]++
+            p.refs++
+            val yImg = Image.makeRaster(p.yInfo, slot.yData, p.yPitch)
+            val uImg = Image.makeRaster(p.uvInfo, slot.uData, p.uvPitch)
+            val vImg = Image.makeRaster(p.uvInfo, slot.vData, p.uvPitch)
+            VideoFrame(liveId, p.width, p.height, yImg, uImg, vImg) {
+                synchronized(lock) {
+                    p.pinCounts[idx]--
+                    p.releaseRefLocked()
+                }
+            }
         }
     }
 
-    internal fun clear() = synchronized(lock) { latest = -1; counter.incrementAndGet() }
+    /** The newest picture rendered to an RGBA Skia [Image] (for smoke tests/screenshots), or null before the first frame. */
+    fun snapshot(): Image? {
+        val frame = acquireLatest(null) ?: return null
+        return try {
+            YuvShader.renderToImage(frame)
+        } finally {
+            frame.close()
+        }
+    }
+
+    internal fun clear() {
+        synchronized(lock) { pool?.latest = -1 }
+        _frameTick.value = counter.incrementAndGet()
+    }
 
     internal fun free() = synchronized(lock) { freeLocked() }
 
     private fun freeLocked() {
-        bitmaps?.forEach { it.close() }
-        bitmaps = null
-        addrs = LongArray(0)
-        width = 0; height = 0; latest = -1
+        pool?.releaseRefLocked()
+        pool = null
+        width = 0
+        height = 0
+    }
+
+    companion object {
+        internal const val SLOTS = 4
+        private fun align64(n: Int): Int = (n + 63) and 63.inv()
     }
 }
 
@@ -106,8 +247,13 @@ data class VlcStats(
 )
 
 /**
- * One libVLC media player rendering into [frames]. Hardware decoding through Direct3D 11 (DXVA) on Windows,
- * VideoToolbox on macOS: the GPU decodes, the picture is copied back once into the frame buffer.
+ * One libVLC media player rendering native I420 frames into [frames] (converted to RGB on the GPU by [YuvShader]).
+ *
+ * On Windows, libVLC renders via vmem callbacks so Compose draws controls/drawers above the video. Using d3d11va
+ * with vmem forces VLC 3's d3d11_surface filter to do a synchronous GPU→CPU staging Map() stall on every frame
+ * (especially severe on AMD Radeon GPUs alongside Skia's D3D12 device) and disables multi-threaded decode.
+ * Multi-threaded FFmpeg decode straight into aligned I420 + GPU Direct3D 12 YUV→RGB rendering avoids all PCIe
+ * readback stalls and CPU swscale conversion.
  */
 class VlcPlayer(
     hardwareDecoding: Boolean,
@@ -123,20 +269,32 @@ class VlcPlayer(
 
     // Strong references: JNA callbacks must outlive their registration.
     private val formatCb = LibVlc.FormatCallback { _, chroma, width, height, pitches, lines ->
-        val w = width.getInt(0).coerceAtLeast(2)
-        val h = height.getInt(0).coerceAtLeast(2)
-        chroma.write(0, "RV32".toByteArray(), 0, 4)
-        pitches.setInt(0, w * 4)
-        lines.setInt(0, h)
-        frames.setup(w, h)
+        val w = (width.getInt(0).coerceAtLeast(2) + 1) and 1.inv()
+        val h = (height.getInt(0).coerceAtLeast(2) + 1) and 1.inv()
+        chroma.write(0, "I420".toByteArray(), 0, 4)
+        width.setInt(0, w)
+        height.setInt(0, h)
+        val pool = frames.setup(w, h)
+        pitches.setInt(0, pool.yPitch)
+        pitches.setInt(4, pool.uvPitch)
+        pitches.setInt(8, pool.uvPitch)
+        lines.setInt(0, pool.height)
+        lines.setInt(4, pool.uvHeight)
+        lines.setInt(8, pool.uvHeight)
         1
     }
     private val cleanupCb = LibVlc.CleanupCallback { frames.free() }
     private val lockCb = LibVlc.LockCallback { _, planes ->
-        planes.setPointer(0, Pointer(frames.lockBuffer()))
-        null
+        val slot = frames.lockBuffer() ?: return@LockCallback null
+        planes.setPointer(0L, slot.yPtr)
+        planes.setPointer(Native.POINTER_SIZE.toLong(), slot.uPtr)
+        planes.setPointer(Native.POINTER_SIZE * 2L, slot.vPtr)
+        Pointer.createConstant((slot.index + 1).toLong())
     }
-    private val displayCb = LibVlc.DisplayCallback { _, _ -> frames.displayed() }
+    private val displayCb = LibVlc.DisplayCallback { _, picture ->
+        val idx = if (picture != null) Pointer.nativeValue(picture).toInt() - 1 else -1
+        frames.displayed(idx)
+    }
     private val eventCb = LibVlc.EventCallback { event, _ ->
         if (released) return@EventCallback
         val e = when (event.getInt(0)) {
@@ -161,7 +319,7 @@ class VlcPlayer(
             add("--quiet"); add("--no-lua"); add("--ignore-config")
             add("--stats") // read/demux/decode counters for the statistics panel
             add("--http-reconnect")
-            add("--avcodec-hw=" + if (!hardwareDecoding) "none" else if (AppDirs.isWindows) "d3d11va" else "any")
+            add("--avcodec-hw=" + if (!hardwareDecoding || AppDirs.isWindows) "none" else "any")
             add("--avcodec-threads=0")
             add("--audio-time-stretch")
             add("--sub-autodetect-file")
@@ -205,7 +363,6 @@ class VlcPlayer(
         vlc.libvlc_media_add_option(m, ":file-caching=600")
         if (!userAgent.isNullOrBlank()) vlc.libvlc_media_add_option(m, ":http-user-agent=$userAgent")
         if (!referrer.isNullOrBlank()) vlc.libvlc_media_add_option(m, ":http-referrer=$referrer")
-        if (isLive) vlc.libvlc_media_add_option(m, ":clock-jitter=0")
         // Reserve against network drops: HLS reads up to [readAheadMs] ahead (live: [liveDelayMs] behind the edge);
         // plain HTTP files (MP4/MKV/AVI) go through VLC's prefetch filter with a [readAheadMb] memory buffer.
         vlc.libvlc_media_add_option(m, ":adaptive-maxbuffer=$readAheadMs")

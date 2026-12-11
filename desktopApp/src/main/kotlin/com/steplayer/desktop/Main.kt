@@ -224,6 +224,7 @@ fun AppRoot(app: StePlayerApp, nav: Navigator, back: BackDispatcher, uiScale: Fl
     setSingletonImageLoaderFactory { ctx -> imageLoader(ctx, app) }
     val base = LocalDensity.current
     var lastMouseMove by remember { mutableStateOf(0L) }
+    val lastMouseSent = remember { longArrayOf(0L) }
     StePlayerTheme {
         CompositionLocalProvider(
             LocalContext provides app, LocalBackDispatcher provides back,
@@ -235,7 +236,15 @@ fun AppRoot(app: StePlayerApp, nav: Navigator, back: BackDispatcher, uiScale: Fl
                 Modifier.fillMaxSize().background(Palette.Background)
                     .onPointerEvent(PointerEventType.Press) { if (it.button == PointerButton.Back) goBack() }
                     .onPointerEvent(PointerEventType.Move, pass = PointerEventPass.Initial) {
-                        if (WindowControl.fullscreen) lastMouseMove = System.nanoTime()
+                        // In the player FullscreenOverlay's exit button is hidden anyway; elsewhere throttle to 250 ms
+                        // so 1000 Hz gaming mice never trigger continuous recompositions in full screen.
+                        if (WindowControl.fullscreen && nav.current.route !is Route.Player) {
+                            val now = System.nanoTime()
+                            if (now - lastMouseSent[0] > 250_000_000L) {
+                                lastMouseSent[0] = now
+                                lastMouseMove = now
+                            }
+                        }
                     },
             ) {
                 CompositionLocalProvider(LocalConfiguration provides Configuration(maxWidth.value.toInt(), maxHeight.value.toInt())) {

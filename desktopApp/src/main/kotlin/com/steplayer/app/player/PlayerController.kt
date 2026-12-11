@@ -201,6 +201,8 @@ class PlayerController(
     private var leaseToken: Any? = null
     private var released = false
     private var resumePositionMs = 0L
+    @Volatile private var lastKnownPositionMs = 0L
+    @Volatile private var lastKnownDurationMs = 0L
     /** A stream is loaded in libVLC (between open and stop): events and the watchdog only count then. */
     private var active = false
     private var userPaused = false
@@ -295,7 +297,7 @@ class PlayerController(
             }
             VlcEvent.Error -> {
                 val s = stream ?: return
-                val position = if (s.isLive) 0L else (player?.timeMs ?: 0L).coerceAtLeast(resumePositionMs)
+                val position = if (s.isLive) 0L else lastKnownPositionMs.coerceAtLeast(resumePositionMs)
                 // Rule: close the connection immediately, before deciding anything.
                 stopLocal()
                 releaseLease()
@@ -337,6 +339,8 @@ class PlayerController(
         contentKey = null
         retryPolicy = core.playback.retryPolicy(req.kind == PlayKind.LIVE)
         _position.value = PlaybackPosition()
+        lastKnownPositionMs = 0L
+        lastKnownDurationMs = 0L
         _ui.update {
             it.copy(
                 error = null, retryIn = null, busy = null, nextEpisode = null, nextCountdown = null, episodeNav = null, episodes = emptyList(), currentEpisodeId = null,
@@ -927,7 +931,7 @@ class PlayerController(
     fun showControls() {
         userInteraction()
         _interaction.value = System.nanoTime()
-        _ui.update { it.copy(controlsVisible = true) }
+        if (!_ui.value.controlsVisible) _ui.update { it.copy(controlsVisible = true) }
     }
 
     fun showControlsIfVisible() {
@@ -1062,12 +1066,22 @@ class PlayerController(
 
     private suspend fun pollPosition() {
         while (scope.isActive) {
-            val p = player
-            if (!released && active && p != null) {
-                val pos = p.timeMs
-                _position.value = PlaybackPosition(pos, pos)
-                val d = p.lengthMs
-                if (d > 0 && d != _ui.value.durationMs) _ui.update { it.copy(durationMs = d) }
+            if (!released && active && player != null) {
+                val sample = runCatching {
+                    withContext(vlcThread) {
+                        val p = player ?: return@withContext null
+                        p.timeMs to p.lengthMs
+                    }
+                }.getOrNull()
+                if (sample != null && active && !released) {
+                    val (pos, d) = sample
+                    lastKnownPositionMs = pos
+                    if (pos != _position.value.positionMs) _position.value = PlaybackPosition(pos, pos)
+                    if (d > 0) {
+                        lastKnownDurationMs = d
+                        if (d != _ui.value.durationMs) _ui.update { it.copy(durationMs = d) }
+                    }
+                }
             }
             delay(500)
         }
@@ -1090,7 +1104,7 @@ class PlayerController(
                 if (app.bufferAdvisor(settings.bufferMode).onStall(now)) app.toast(app.getString(R.string.buffer_increased))
             }
             val wants = !userPaused && !ended
-            val position = p.timeMs
+            val position = lastKnownPositionMs
             if (watchdog.tick(now, position, wants)) {
                 resumePositionMs = if (s.isLive) 0 else position
                 stopLocal()
@@ -1115,9 +1129,8 @@ class PlayerController(
 
     fun saveProgressNow() {
         if (released || !active) return
-        val p = player ?: return
-        val pos = p.timeMs
-        val dur = p.lengthMs.takeIf { it > 0 } ?: return
+        val pos = lastKnownPositionMs
+        val dur = lastKnownDurationMs.takeIf { it > 0 } ?: _ui.value.durationMs.takeIf { it > 0 } ?: return
         movie?.let { m ->
             app.appScope.launch { core.library.saveProgress(m.sourceId, ContentType.MOVIE, m.id, null, m.name, m.year?.toString(), m.poster, pos, dur) }
         }
