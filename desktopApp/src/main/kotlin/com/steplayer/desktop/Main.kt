@@ -169,7 +169,10 @@ fun runApp(app: StePlayerApp = StePlayerApp(), exitProcessOnClose: Boolean = tru
                     }
                 }
                 window.addFocusListener(toContent)
-                onDispose { window.removeFocusListener(toContent) }
+                onDispose {
+                    window.removeFocusListener(toContent)
+                    if (WindowsFullscreen.available) WindowsFullscreen.disposeGuard()
+                }
             }
             // The window follows WindowControl.fullscreen. Windows: the window itself without frame over its monitor
             // (WindowsFullscreen); elsewhere, or if Windows refuses, Compose's own full-screen placement.
@@ -191,7 +194,7 @@ fun runApp(app: StePlayerApp = StePlayerApp(), exitProcessOnClose: Boolean = tru
                     if (fs) windowedBounds = WindowBounds.of(state)
                     val handle = if (native) runCatching { window.windowHandle }.getOrDefault(0L) else 0L
                     if (handle != 0L) {
-                        WindowsFullscreen.set(handle, fs) { error ->
+                        WindowsFullscreen.set(handle, fs, owner = window) { error ->
                             System.err.println("Schermo intero di Windows non riuscito, uso quello standard: $error")
                             javax.swing.SwingUtilities.invokeLater { native = false; standard(WindowControl.fullscreen) }
                         }

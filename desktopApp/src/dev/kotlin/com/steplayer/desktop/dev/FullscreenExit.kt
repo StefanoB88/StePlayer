@@ -5,6 +5,7 @@ import com.steplayer.app.StePlayerApp
 import com.steplayer.app.ui.nav.Navigator
 import com.steplayer.app.ui.nav.Route
 import com.steplayer.desktop.WindowControl
+import com.steplayer.desktop.WindowsFullscreen
 import com.steplayer.desktop.runApp
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -366,15 +367,28 @@ private class FullscreenCheck(val app: StePlayerApp, val w: RealWindow, val nav:
         }
 
         // ------------------------------------------------------------------------------------------ player
-        step("player (nuova installazione): si apre a schermo intero con l'avviso; Esc esce e il film resta") {
+        step("player (nuova installazione): si apre a schermo intero con l'avviso; focus stabile durante la riproduzione; Esc esce") {
             openFilmPage()
             play(pause = false)
             expectFull("aprendo il player")
             w.waitFor(hint, contains = true, timeoutMs = 2_500) ?: fail("aprendo il player a schermo intero non compare l'avviso per uscire")
             w.shot("intero-4-player")
+            // Let the video play in full screen for 4 seconds and check focus + full-screen stability continuously
+            // (guards against Windows DWM/DirectFlip focus loss or taskbar/frame drift every ~2 s).
+            if (windows) expect("la guardia DWM per schermo intero non è attiva", 3_000) { WindowsFullscreen.hasGuard }
+            repeat(16) { tick ->
+                Thread.sleep(250)
+                if (!w.edt { w.window.isActive }) fail("la finestra ha perso il focus attivo al campione ${tick + 1}/16")
+                if (windows) {
+                    val fg = u32!!.GetForegroundWindow()
+                    if (fg?.pointer != hwnd!!.pointer) fail("finestra in primo piano cambiata durante la riproduzione (campione ${tick + 1}/16)")
+                }
+                notFull()?.let { fail("schermo intero degradato al campione ${tick + 1}/16: $it") }
+            }
             pauseFilm()
             if (escOut(1) != 1) fail("Esc")
             expectWindowed("uscendo dal player a schermo intero con Esc")
+            if (windows) expect("la guardia DWM è rimasta attiva dopo l'uscita", 3_000) { !WindowsFullscreen.hasGuard }
             if (route() !is Route.Player) fail("Esc ha chiuso anche il player")
         }
         step("player: doppio clic, tasto F, F11, Alt+Invio entrano ed escono (ogni coppia)") {
