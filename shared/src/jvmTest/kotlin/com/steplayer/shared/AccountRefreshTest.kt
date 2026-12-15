@@ -64,6 +64,18 @@ class AccountRefreshTest {
         assertEquals(known, core.sources.byId(id)!!.expiresAt)
     }
 
+    @Test fun skippedWhilePlaybackIsActive() = runBlocking {
+        val core = StePlayerCore(JvmPlatform(server()))
+        val id = core.sources.add(SourceInput.Xtream("Test", "srv.example:8080", "u", "p"))
+        val lease = (core.playback.connections.acquirePlayback(id, "Live") {} as com.steplayer.shared.playback.AcquireResult.Granted).lease
+        val before = logins
+        core.sync.refreshAccount(id, 0)
+        assertEquals(before, logins)
+        lease.release()
+        core.sync.refreshAccount(id, 0)
+        assertEquals(before + 1, logins)
+    }
+
     @Test fun m3uListsAreSkipped() = runBlocking {
         val core = StePlayerCore(JvmPlatform(HttpClient(MockEngine { respond("#EXTM3U\n#EXTINF:-1,Uno\nhttp://x/1.ts\n", HttpStatusCode.OK) }) { stePlayerDefaults() }))
         val id = core.sources.add(SourceInput.M3u("Lista", "http://lists.example/my.m3u"))

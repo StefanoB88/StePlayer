@@ -27,6 +27,7 @@ class PlaybackManager internal constructor(
 
     fun retryPolicy(isLive: Boolean) = RetryPolicy(isLive)
     fun stallWatchdog(isLive: Boolean) = StallWatchdog(isLive)
+    fun videoFreezeWatchdog(isLive: Boolean) = VideoFreezeWatchdog(isLive)
 
     /** Translates an HTTP status coming from the player into a user-facing error. */
     @Throws(Throwable::class)

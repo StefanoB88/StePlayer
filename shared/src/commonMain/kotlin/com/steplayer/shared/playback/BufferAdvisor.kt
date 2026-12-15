@@ -52,12 +52,11 @@ class BufferAdvisor(private val mode: BufferMode) {
         private const val STALLS_TO_ESCALATE = 2
 
         /**
-         * Starts in 1.5 s (fast zapping) and then reads up to 2.5 minutes ahead on demand content: on a fast
-         * connection the reserve fills in seconds and survives most network drops. Live HLS stays 12 s behind the
-         * edge; after a stall it waits for 4 s of data so it doesn't stall again right away.
+         * Starts in 1.5 s (fast zapping) and keeps up to 50 s / 32 MB buffered ahead: absorbs short drops while
+         * keeping the TCP stream active so IPTV servers don't close idle connections (common nginx 60 s timeout).
          */
-        val NORMAL = BufferProfile("Normale", 30_000, 150_000, 1_500, 4_000, 12_000, 120.0, readAheadMb = 200)
-        /** Up to 5 minutes ahead, live 25 s behind the edge, 8 s of data after a stall; still starts in 2 s. */
-        val LARGE = BufferProfile("Grande", 60_000, 300_000, 2_000, 8_000, 25_000, 300.0, readAheadMb = 400)
+        val NORMAL = BufferProfile("Normale", 15_000, 50_000, 1_500, 3_000, 10_000, 30.0, readAheadMb = 32)
+        /** Up to 75 s / 64 MB ahead, live 16 s behind the edge, 5 s of data after a stall; still starts in 2 s. */
+        val LARGE = BufferProfile("Grande", 25_000, 75_000, 2_000, 5_000, 16_000, 45.0, readAheadMb = 64)
     }
 }

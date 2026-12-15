@@ -141,7 +141,35 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
     }
     private var lastTime: Int32 = 0
     private var lastAdvance = Date.distantPast
+    private var sawDisplayedPictures = false
+    private var sawDecodedVideo = false
     var hasFailed: Bool { player?.state == .error }
+    var hasVideoTrack: Bool {
+        guard let player else { return false }
+        if player.videoSize.width > 0 && player.videoSize.height > 0 { return true }
+        #if canImport(MobileVLCKit) || canImport(TVVLCKit)
+        return !declaredTracks(VLCMediaTracksInformationTypeVideo).isEmpty
+        #else
+        return false
+        #endif
+    }
+    var renderedVideoFrames: Int64? {
+        #if os(iOS)
+        if let bridge = frameBridge { return bridge.displayedFrames }
+        #endif
+        #if canImport(MobileVLCKit) || canImport(TVVLCKit)
+        guard let stats = player?.media?.statistics else { return nil }
+        let displayed = Int64(stats.displayedPictures)
+        if displayed > 0 { sawDisplayedPictures = true }
+        if sawDisplayedPictures { return displayed }
+        let decoded = Int64(stats.decodedVideo)
+        if decoded > 0 { sawDecodedVideo = true }
+        if sawDecodedVideo { return decoded }
+        // Stats are active when audio buffers are advancing: 0 displayed pictures with a video track means video never rendered.
+        if stats.playedAudioBuffers > 0 { return 0 }
+        #endif
+        return nil
+    }
     var currentTime: Double {
         guard let player else { return 0 }
         let time = player.time.intValue
@@ -177,7 +205,7 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
             media.addOption(":adaptive-livedelay=\(p.liveTargetOffsetMs)")
             let path = stream.url.split(separator: "?").first.map { $0.lowercased() } ?? ""
             if !stream.isLive, stream.url.lowercased().hasPrefix("http"), !path.hasSuffix(".m3u8"), !path.hasSuffix(".mpd") {
-                let budgetMb = min(Int(p.readAheadMb), Int(ProcessInfo.processInfo.physicalMemory / 1_048_576 / 16))
+                let budgetMb = min(48, min(Int(p.readAheadMb), Int(ProcessInfo.processInfo.physicalMemory / 1_048_576 / 16)))
                 media.addOption(":stream-filter=prefetch")
                 media.addOption(":prefetch-buffer-size=\(max(16, budgetMb) * 1024)")
             }
@@ -198,6 +226,8 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         isLiveStream = stream.isLive
         lastTime = 0
         lastAdvance = .distantPast
+        sawDisplayedPictures = false
+        sawDecodedVideo = false
         pendingSeek = nil
         resumeSeek = nil
         wantsToPlay = true
@@ -535,6 +565,8 @@ final class VLCPlayerEngine: NSObject, PlayerEngine {
         scrubTarget = nil
         scrubTask?.cancel()
         scrubTask = nil
+        sawDisplayedPictures = false
+        sawDecodedVideo = false
         guard let old = player else { return nil }
         player = nil
         old.delegate = nil
@@ -809,6 +841,9 @@ final class VLCFrameBridge: @unchecked Sendable {
     /// The picture VLC is writing, or has written and not yet shown.
     private var pending: CVPixelBuffer?
     private var shown = false
+    private var renderedCount: Int64 = 0
+    /// Total frames delivered to the sample-buffer renderer (used by `VideoFreezeWatchdog` in PiP mode).
+    var displayedFrames: Int64 { lock.withLock { renderedCount } }
     /// The first picture reached the layer (called on VLC's thread).
     var onFirstFrame: (() -> Void)?
     /// "1920×1080": the size VLC was asked to deliver (for the log).
@@ -940,6 +975,7 @@ final class VLCFrameBridge: @unchecked Sendable {
             guard let format = formatDescription else { return nil }
             let first = shown ? nil : onFirstFrame
             shown = true
+            renderedCount += 1
             return (buffer, format, first)
         }
         guard let frame else { return }

@@ -21,16 +21,16 @@ describe('retry and stall', () => {
     const e = PlaybackErrors.fromHttpStatus(458, 1);
     assert.equal(e.kind, 'MAX_CONNECTIONS');
     assert.ok(e.message.includes('1 connessione'));
-    assert.deepEqual([0, 1, 2, 3].map(() => p.nextDelayMs(e)), [4_000, 10_000, 20_000, null]);
+    assert.deepEqual([0, 1, 2, 3, 4].map(() => p.nextDelayMs(e)), [5_000, 10_000, 20_000, 30_000, null]);
     p.reset();
-    assert.equal(p.nextDelayMs(e), 4_000);
+    assert.equal(p.nextDelayMs(e), 5_000);
   });
 
   test('non retryable stops immediately', () => {
     assert.equal(new RetryPolicy(true).nextDelayMs(PlaybackErrors.fromHttpStatus(404)), null);
     assert.equal(new RetryPolicy(false).nextDelayMs(PlaybackErrors.unsupported('avi')), null);
     const vod = new RetryPolicy(false);
-    assert.deepEqual([vod.nextDelayMs(PlaybackErrors.timeout()), vod.nextDelayMs(PlaybackErrors.timeout()), vod.nextDelayMs(PlaybackErrors.timeout())], [1_500, 4_000, null]);
+    assert.deepEqual([0, 1, 2, 3, 4].map(() => vod.nextDelayMs(PlaybackErrors.timeout())), [3_000, 6_000, 12_000, 20_000, null]);
   });
 
   test('error texts', () => {
@@ -48,8 +48,8 @@ describe('retry and stall', () => {
     assert.equal(w.tick(5_000, 6_000, true), false); // advancing
     assert.equal(w.tick(10_000, 6_000, true), false); // stuck 5s
     assert.equal(w.tick(10_000, 6_000, false), false); // user paused → never stalled
-    assert.equal(w.tick(20_000, 6_000, true), false); // resumed: timer restarted at 10s
-    assert.equal(w.tick(22_000, 6_000, true), true); // stuck 12s
+    assert.equal(w.tick(24_000, 6_000, true), false); // resumed: timer restarted at 10s (14s < 15s)
+    assert.equal(w.tick(25_000, 6_000, true), true); // stuck 15s
   });
 });
 
@@ -68,14 +68,14 @@ describe('buffer advisor', () => {
 
   test('large keeps big reserve but starts fast', () => {
     const large = new BufferAdvisor('LARGE').profile();
-    assert.equal(large.maxBufferMs, 120_000);
-    assert.equal(large.minBufferMs, 30_000);
+    assert.equal(large.maxBufferMs, 75_000);
+    assert.equal(large.minBufferMs, 25_000);
     assert.equal(large.bufferForPlaybackMs, 2_000);
     assert.equal(large.bufferForPlaybackAfterRebufferMs, 5_000);
     assert.ok(large.bufferForPlaybackAfterRebufferMs <= large.minBufferMs);
     assert.deepEqual(new BufferAdvisor('NORMAL').profile(), {
       name: 'Normale', minBufferMs: 15_000, maxBufferMs: 50_000, bufferForPlaybackMs: 1_500,
-      bufferForPlaybackAfterRebufferMs: 3_000, liveTargetOffsetMs: 8_000,
+      bufferForPlaybackAfterRebufferMs: 3_000, liveTargetOffsetMs: 10_000,
     });
   });
 });

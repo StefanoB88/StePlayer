@@ -147,6 +147,9 @@ final class PlayerViewModel {
     @ObservationIgnored private var delaysKey: String?
     @ObservationIgnored private lazy var retryPolicy = core.playback.retryPolicy(isLive: isLive)
     @ObservationIgnored private lazy var watchdog = core.playback.stallWatchdog(isLive: isLive)
+    @ObservationIgnored private lazy var videoFreezeWatchdog = core.playback.videoFreezeWatchdog(isLive: isLive)
+    /// True when the source allows at most 1 connection (or unknown): avoids extra parallel/pre-open HTTP probes.
+    @ObservationIgnored private var singleConnection = true
     /// Accessed from deinit as a last-resort safety net.
     @ObservationIgnored nonisolated(unsafe) private var lease: ConnectionLease?
 
@@ -287,6 +290,8 @@ final class PlayerViewModel {
                 session = timer
             }
             await loadDelays()
+            let source = try? await core.sources.byId(id: sourceId)
+            singleConnection = (source?.maxConnections?.int32Value ?? 1) <= 1
             var stream = try await resolve()
             guard token == startToken, !isClosed else { return }
             let isLocal = stream.url.hasPrefix("file://")
@@ -311,10 +316,11 @@ final class PlayerViewModel {
                     return
                 }
             }
-            // VOD only: look at the first bytes (remote: after the lease, the probe is a provider connection too;
-            // downloads: read from disk) to learn the real container, or catch an error page sent instead of the
-            // video. The extension is only a hint: ".mp4" files that are MKV, MP4 behind "/movie/1/2/3", ...
-            if isVod, let url = PlaybackURL.make(stream.url) {
+            // VOD only: on local files or multi-connection accounts, look at the first bytes to learn the real
+            // container. On 1-connection remote accounts skip the remote probe — opening a Range GET and then opening
+            // the player 0 ms later collides with the provider's 1-connection slot (mislabeled files still fall back
+            // to VLC automatically via `shouldTryVLC`).
+            if isVod, let url = PlaybackURL.make(stream.url), isLocal || !singleConnection {
                 let probe = isLocal ? StreamProbe.probeFile(path: url.path) : await StreamProbe.probe(url: url, headers: stream.headers)
                 guard token == startToken, !isClosed else { releaseLease(); return }
                 if let probe {
@@ -333,6 +339,9 @@ final class PlayerViewModel {
                         forceVLC = true // bytes AVFoundation has no parser for: VLC recognises far more formats
                     }
                 }
+            } else if isVod, !isLocal, stream.container == nil, VLCSupport.isAvailable {
+                // Single-connection VOD without a file extension: route straight to VLC instead of opening a probe.
+                forceVLC = true
             }
             let startAt: Double
             if let r = resumeAt { startAt = r } else { startAt = await savedPosition() }
@@ -424,6 +433,7 @@ final class PlayerViewModel {
             releaseLease()
         }
         watchdog.reset()
+        videoFreezeWatchdog.reset()
         healthySince = nil
     }
 
@@ -716,6 +726,7 @@ final class PlayerViewModel {
         }
         #endif
         (newEngine as? AVPlayerEngine)?.listsUnplayableAudio = !audioSwitchFailed
+        (newEngine as? AVPlayerEngine)?.allowsExtraProbes = !singleConnection || stream.url.hasPrefix("file://")
         // The lists belong to the stream being opened: the previous one's tracks go away with it.
         tracksTask?.cancel()
         if !audioTracks.isEmpty { audioTracks = [] }
@@ -742,16 +753,26 @@ final class PlayerViewModel {
             return
         }
         #endif
+        let wasVLC = !(engine is AVPlayerEngine)
         teardown()
         let token = startToken
 
+        if isLive, wasVLC, f.neverPlayed || position < 1 {
+            // Don't leave the whole source pinned to VLC for the rest of the session if VLC itself failed to open it.
+            Self.vlcLiveSources.remove(sourceId)
+        }
         if giveUpAudioSwitch() { return }
-        // AVPlayer can't open or decode this stream: VLC gets it right away (once per item).
+        // AVPlayer can't open or decode this stream: VLC gets it right away (after a brief grace delay on 1-conn).
         if shouldTryVLC(f) {
             PlaybackErrorText.record(PlaybackErrorText.code(f.nsError) ?? f.message, context: "AVPlayer failed, trying VLC")
             forceVLC = true
             if isLive && (f.unsupported || f.httpStatus == 404) { vlcLiveUnproven = true }
-            Task { await start() }
+            let waitMs = singleConnection ? 1_500 : 0
+            Task { [weak self] in
+                if waitMs > 0 { try? await Task.sleep(for: .milliseconds(waitMs)) }
+                guard let self, self.startToken == token, !self.isClosed else { return }
+                await self.start()
+            }
             return
         }
 
@@ -946,6 +967,7 @@ final class PlayerViewModel {
         seekTarget = (target, Date())
         lastTransportAction = Date()
         watchdog.reset()
+        videoFreezeWatchdog.reset()
     }
 
     /// Next/previous channel in the current list. The overlay updates instantly; the stream opens 500 ms after the last zap.
@@ -1172,6 +1194,29 @@ final class PlayerViewModel {
                 handleStall()
                 return
             }
+            let appVisible: Bool = {
+                #if os(iOS)
+                return UIApplication.shared.applicationState == .active || engine.isPictureInPictureActive
+                #else
+                return true
+                #endif
+            }()
+            let externalOutput = (engine as? AVPlayerEngine)?.isExternalPlaybackActive ?? false
+            let videoActive = engine.isPlaying && engine.hasVideoTrack && wantsToPlay && appVisible && !externalOutput
+            var videoFrozen = false
+            if let frames = engine.renderedVideoFrames {
+                videoFrozen = videoFreezeWatchdog.tick(nowMs: .nowMs, positionMs: Int64(currentTime * 1000),
+                                                       renderedFrames: frames, active: videoActive)
+            } else {
+                videoFreezeWatchdog.reset()
+            }
+            if !videoFrozen && videoActive && engine.isVideoRendererStuck {
+                videoFrozen = true
+            }
+            if videoFrozen {
+                handleVideoFreeze()
+                return
+            }
             if engine.isPlaying {
                 if audioSwitchUnproven, !(engine is AVPlayerEngine), currentTime > 0 { audioSwitchUnproven = false }
                 if vlcLiveUnproven, !(engine is AVPlayerEngine), currentTime > 0 {
@@ -1226,12 +1271,31 @@ final class PlayerViewModel {
         if let av = engine as? AVPlayerEngine, !av.didPlay, !forceVLC, VLCSupport.isAvailable {
             PlaybackErrorText.record("no frames", context: "AVPlayer stalled before playing, trying VLC")
             teardown()
+            let token = startToken
             forceVLC = true
-            Task { await start() }
+            let waitMs = singleConnection ? 1_500 : 0
+            Task { [weak self] in
+                if waitMs > 0 { try? await Task.sleep(for: .milliseconds(waitMs)) }
+                guard let self, self.startToken == token, !self.isClosed else { return }
+                await self.start()
+            }
             return
         }
         teardown()
         if giveUpAudioSwitch() { return }
+        scheduleRetryOrFail(PlaybackErrors.shared.stalled())
+    }
+
+    /// Audio kept advancing while zero new video frames reached the screen: tear down and reconnect (moving off
+    /// AVPlayer to VLC when AVPlayer's renderer wedged).
+    private func handleVideoFreeze() {
+        PlaybackErrorText.record("video frozen", context: "video frames stopped while audio playing")
+        if !isLive && currentTime > 1 { resumeAt = currentTime }
+        let wasAV = engine is AVPlayerEngine
+        teardown()
+        if wasAV && !forceVLC && VLCSupport.isAvailable {
+            forceVLC = true
+        }
         scheduleRetryOrFail(PlaybackErrors.shared.stalled())
     }
 
@@ -1581,7 +1645,10 @@ final class PlayerViewModel {
     /// when there is nothing loaded to keep (still opening, waiting for a retry, an error or "busy" screen, the
     /// episode already over): those go the old way.
     private func pauseForBackground() -> Bool {
-        guard let engine, isStreaming, busy == nil, !itemEnded, !engine.hasFailed else { return false }
+        // Keep only AVPlayer paused in background: MobileVLCKit's OpenGL/VideoToolbox surface is invalidated when
+        // iOS suspends the app, which resumes audio-only with a frozen picture on return. Closing VLC frees the
+        // 1-connection slot immediately and reopens cleanly at `resumeAt` when returning to foreground.
+        guard let engine, engine is AVPlayerEngine, isStreaming, busy == nil, !itemEnded, !engine.hasFailed else { return false }
         if scrubbing { endScrub(at: nil) } // never left silenced in preview mode
         // The position of this very moment, not of the last tick: it is what gets saved and reopened.
         if seekTarget == nil, engine.currentTime > 0 { currentTime = engine.currentTime }

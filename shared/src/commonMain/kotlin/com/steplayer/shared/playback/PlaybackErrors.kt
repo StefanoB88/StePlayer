@@ -72,10 +72,13 @@ class RetryPolicy(private val isLive: Boolean) {
     fun nextDelayMs(error: PlaybackError): Long? {
         if (!error.retryable) return null
         val schedule = when (error.kind) {
-            // The provider needs time to notice the old connection is gone.
-            PlaybackErrorKind.MAX_CONNECTIONS -> longArrayOf(4_000, 10_000, 20_000)
-            PlaybackErrorKind.NETWORK -> longArrayOf(2_000, 4_000, 8_000, 15_000, 30_000)
-            else -> if (isLive) longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000) else longArrayOf(1_500, 4_000)
+            // The provider needs time to notice the old connection is gone (often 5–25 s on 1-connection panels).
+            PlaybackErrorKind.MAX_CONNECTIONS -> longArrayOf(5_000, 10_000, 20_000, 30_000)
+            PlaybackErrorKind.NETWORK -> longArrayOf(3_000, 6_000, 12_000, 20_000, 30_000)
+            // Never hammer a 1-connection IPTV server 1 s after a drop: give the previous slot a few seconds to close,
+            // and give VOD enough total window (~41 s) to outlast a server-side session timeout.
+            else -> if (isLive) longArrayOf(3_000, 5_000, 10_000, 15_000, 25_000)
+            else longArrayOf(3_000, 6_000, 12_000, 20_000)
         }
         return schedule.getOrNull(attempt++)
     }
@@ -91,7 +94,7 @@ class RetryPolicy(private val isLive: Boolean) {
  */
 class StallWatchdog(
     private val isLive: Boolean,
-    private val stallTimeoutMs: Long = if (isLive) 12_000 else 25_000,
+    private val stallTimeoutMs: Long = if (isLive) 15_000 else 25_000,
 ) {
     private var lastPosition = -1L
     private var lastAdvanceAt = -1L
@@ -108,4 +111,45 @@ class StallWatchdog(
     }
 
     fun reset() { lastPosition = -1; lastAdvanceAt = -1 }
+}
+
+/**
+ * Detects a stuck video pipeline while audio keeps playing: playback clock ([positionMs]) advances
+ * normally, so [StallWatchdog] sees no stall, yet ZERO new video frames ([renderedFrames]) reach
+ * the screen for [freezeTimeoutMs].
+ *
+ * Only fires when BOTH conditions hold:
+ * 1. [active] is true (playing, has a video track, app is visible, not scrubbing/casting);
+ * 2. [renderedFrames] has not increased for [freezeTimeoutMs] AND [positionMs] advanced by at least
+ *    [minAudioAdvanceMs] in that interval (ruling out normal network buffering stalls).
+ */
+class VideoFreezeWatchdog(
+    private val isLive: Boolean,
+    private val freezeTimeoutMs: Long = if (isLive) 7_000 else 8_000,
+    private val minAudioAdvanceMs: Long = 3_000,
+) {
+    private var lastFrameCount = -1L
+    private var frozenSinceMs = -1L
+    private var positionAtFreezeStartMs = -1L
+
+    /** @return true when video has remained frozen while audio/playback kept advancing. */
+    fun tick(nowMs: Long, positionMs: Long, renderedFrames: Long, active: Boolean): Boolean {
+        if (!active) {
+            reset()
+            return false
+        }
+        if (lastFrameCount < 0 || renderedFrames != lastFrameCount || positionMs < positionAtFreezeStartMs) {
+            lastFrameCount = renderedFrames
+            frozenSinceMs = nowMs
+            positionAtFreezeStartMs = positionMs
+            return false
+        }
+        return nowMs - frozenSinceMs >= freezeTimeoutMs && (positionMs - positionAtFreezeStartMs) >= minAudioAdvanceMs
+    }
+
+    fun reset() {
+        lastFrameCount = -1L
+        frozenSinceMs = -1L
+        positionAtFreezeStartMs = -1L
+    }
 }

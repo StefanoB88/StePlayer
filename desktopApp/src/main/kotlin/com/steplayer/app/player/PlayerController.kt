@@ -17,6 +17,7 @@ import com.steplayer.shared.model.Movie
 import com.steplayer.shared.model.PlayableStream
 import com.steplayer.shared.model.Series
 import com.steplayer.shared.model.SourceType
+import com.steplayer.shared.net.NetworkStatus
 import com.steplayer.shared.playback.AcquireResult
 import com.steplayer.shared.playback.BufferProfile
 import com.steplayer.shared.playback.ConnectionLease
@@ -28,6 +29,7 @@ import com.steplayer.shared.playback.SessionState
 import com.steplayer.shared.playback.StallWatchdog
 import com.steplayer.shared.playback.StopReason
 import com.steplayer.shared.playback.TrackInfo
+import com.steplayer.shared.playback.VideoFreezeWatchdog
 import com.steplayer.shared.playback.WatchSessionTimer
 import com.steplayer.shared.settings.PlayerPreferences
 import com.steplayer.shared.settings.PlayerSettings
@@ -49,14 +51,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /** Media3's track type numbers, kept so the player screen ported from Android reads the same. */
 object C {
@@ -173,6 +172,12 @@ class PlayerController(
 
     private val vlcExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "vlc-control").apply { isDaemon = true } }
     private val vlcThread = vlcExecutor.asCoroutineDispatcher()
+    /**
+     * Concurrent teardown pool for broken/stalled libVLC instances: a `stop()` hung on a dead TCP socket must never
+     * jam [vlcExecutor] and force an app restart.
+     */
+    private val vlcTeardownExecutor = Executors.newCachedThreadPool { r -> Thread(r, "vlc-teardown").apply { isDaemon = true } }
+    @Volatile private var pendingTeardown: CompletableFuture<Void>? = null
 
     /** The libVLC player; created on the vlc thread at the first start, rebuilt when its options change. */
     @Volatile var player: VlcPlayer? = null
@@ -210,6 +215,7 @@ class PlayerController(
 
     private var retryPolicy: RetryPolicy = core.playback.retryPolicy(false)
     private var watchdog: StallWatchdog = core.playback.stallWatchdog(false)
+    private var videoFreezeWatchdog: VideoFreezeWatchdog = core.playback.videoFreezeWatchdog(false)
     private var healthySince = 0L
 
     private var openJob: Job? = null
@@ -287,8 +293,8 @@ class PlayerController(
                 _ui.update { it.copy(isPlaying = false, buffering = false) }
                 val s = stream ?: return
                 if (s.isLive) {
-                    // A live stream never ends: the server closed it. Reconnect through the retry policy.
-                    stopLocal(); releaseLease()
+                    // A live stream never ends: the server closed it. Rebuild libVLC and reconnect via retry policy.
+                    stopLocal(forceRebuild = true)
                     handleFailure(PlaybackErrors.stalled())
                 } else {
                     ended = true
@@ -298,16 +304,16 @@ class PlayerController(
             VlcEvent.Error -> {
                 val s = stream ?: return
                 val position = if (s.isLive) 0L else lastKnownPositionMs.coerceAtLeast(resumePositionMs)
-                // Rule: close the connection immediately, before deciding anything.
-                stopLocal()
-                releaseLease()
+                val wasPlaying = hadBeenReady
+                // Rule: close the connection and detach the failed libVLC instance immediately, before deciding anything.
+                stopLocal(forceRebuild = true)
                 resumePositionMs = position
                 // Asking the server what happened takes seconds. If the user moves on meanwhile (zap, another
                 // episode, retry), the answer is about a stream that is gone: it must not stop or restart the new one.
                 val generation = startGeneration
                 diagnoseJob?.cancel()
                 diagnoseJob = scope.launch {
-                    val err = mapError(s)
+                    val err = mapError(s, wasPlaying)
                     if (generation == startGeneration && stream === s) handleFailure(err)
                 }
             }
@@ -462,6 +468,9 @@ class PlayerController(
         stopLocal()
         releaseLease()
         val generation = startGeneration
+        // Wait briefly for any torn-down libVLC instance to finish closing its socket before asking for a new lease.
+        awaitPendingTeardown()
+        if (generation != startGeneration || released) return
         stream = s
         resumePositionMs = startMs
         val localPath = if (s.isLocal()) s.url.removePrefix("file://") else null
@@ -471,6 +480,7 @@ class PlayerController(
             if (!acquireLease(_ui.value.title)) return
         }
         watchdog = core.playback.stallWatchdog(s.isLive)
+        videoFreezeWatchdog = core.playback.videoFreezeWatchdog(s.isLive)
         healthySince = 0
         hadBeenReady = false
         stallReported = false
@@ -542,12 +552,40 @@ class PlayerController(
         }
     }
 
-    private fun stopLocal() {
+    private suspend fun awaitPendingTeardown(timeoutMs: Long = TEARDOWN_WAIT_MS) {
+        val done = pendingTeardown ?: return
+        withContext(Dispatchers.IO) { runCatching { done.get(timeoutMs, TimeUnit.MILLISECONDS) } }
+        if (pendingTeardown === done && done.isDone) pendingTeardown = null
+    }
+
+    private fun stopLocal(forceRebuild: Boolean = false) {
         if (released) return
         startGeneration++
         stopScrubbing()
-        if (active) {
-            active = false
+        val wasActive = active
+        active = false
+        if (forceRebuild) {
+            // Detach the stuck/errored libVLC instance and close it on a separate daemon pool so a hung socket
+            // never blocks vlcExecutor (and a fresh VlcPlayer instance is created cleanly on the next start).
+            val old = player
+            player = null
+            _playerFlow.value = null
+            val oldLease = lease
+            lease = null
+            leaseToken = null
+            if (old != null) {
+                val done = CompletableFuture.runAsync({ runCatching { old.close() } }, vlcTeardownExecutor)
+                pendingTeardown = done
+                if (oldLease != null) {
+                    app.appScope.launch(Dispatchers.IO) {
+                        runCatching { done.get(TEARDOWN_WAIT_MS, TimeUnit.MILLISECONDS) }
+                        oldLease.release()
+                    }
+                }
+            } else {
+                oldLease?.release()
+            }
+        } else if (wasActive) {
             vlc { it.stop() }
         }
         _ui.update { it.copy(isPlaying = false) }
@@ -647,36 +685,23 @@ class PlayerController(
     // ------------------------------------------------------------------ errors and retries
 
     /**
-     * libVLC reports only "error": ask the server what happened with one small request (made after our stream is
-     * closed, so it never needs a second connection), then the account API for Xtream sources.
+     * libVLC reports only "error": ask the Xtream account API (never the stream URL itself — an extra HTTP probe
+     * to the stream URL collides with 1-connection limits and misclassifies transient glitches as "unsupported").
      */
-    private suspend fun mapError(s: PlayableStream): PlaybackError {
+    private suspend fun mapError(s: PlayableStream, hadPlayed: Boolean): PlaybackError {
         val sourceId = request?.sourceId ?: return PlaybackErrors.unknown()
         if (s.isLocal()) return PlaybackErrors.unsupported(s.container)
+        // Let the detached libVLC instance finish closing before asking the provider about active connections.
+        awaitPendingTeardown(2_000)
         val xtream = core.sources.byId(sourceId)?.type == SourceType.XTREAM
-        suspend fun diagnosed(fallback: PlaybackError) = if (xtream) core.playback.diagnose(sourceId) ?: fallback else fallback
-        val probe = withContext(Dispatchers.IO) {
-            runCatching {
-                val req = Request.Builder().url(s.url).header("Range", "bytes=0-1023")
-                    .header("User-Agent", s.headers["User-Agent"] ?: app.userAgent).get().build()
-                app.playbackHttp.newCall(req).execute().use { r -> r.code to (r.header("Content-Type") ?: "") }
-            }
+        if (xtream) {
+            core.playback.diagnose(sourceId)?.let { return it }
         }
-        probe.exceptionOrNull()?.let { e ->
-            return when (e) {
-                is SocketTimeoutException -> PlaybackErrors.timeout()
-                is UnknownHostException, is ConnectException, is NoRouteToHostException -> PlaybackErrors.network()
-                else -> diagnosed(PlaybackErrors.network())
-            }
+        val net = withContext(Dispatchers.IO) { app.platform.networkStatus() }
+        if (net == NetworkStatus.OFFLINE || net == NetworkStatus.CONNECTED_NO_INTERNET) {
+            return PlaybackErrors.network()
         }
-        val (code, type) = probe.getOrThrow()
-        if (code !in 200..299) {
-            val base = core.playback.errorForHttpStatus(sourceId, code)
-            return if (code == 403) diagnosed(base) else base
-        }
-        // The server answers with data but libVLC could not play it: an error page, or a format it can't decode.
-        if (type.startsWith("text/html")) return diagnosed(PlaybackErrors.unknown())
-        return PlaybackErrors.unsupported(s.container)
+        return if (hadPlayed) PlaybackErrors.stalled() else PlaybackErrors.unknown()
     }
 
     /** Schedules at most one retry with a visible countdown, or shows the final error. */
@@ -1096,7 +1121,7 @@ class PlayerController(
             val s = stream ?: continue
             val p = player
             if (released || !active || p == null || (lease == null && !s.isLocal())) { healthySince = 0; continue }
-            if (scrubJob?.isActive == true) { watchdog.reset(); healthySince = 0; continue }
+            if (scrubJob?.isActive == true) { watchdog.reset(); videoFreezeWatchdog.reset(); healthySince = 0; continue }
             if (_ui.value.statsVisible) updateStats()
             if (bufferingSince > 0 && !stallReported && now - bufferingSince > 1_000 && _ui.value.buffering) {
                 stallReported = true
@@ -1107,9 +1132,19 @@ class PlayerController(
             val position = lastKnownPositionMs
             if (watchdog.tick(now, position, wants)) {
                 resumePositionMs = if (s.isLive) 0 else position
-                stopLocal()
-                releaseLease()
+                stopLocal(forceRebuild = true)
                 watchdog.reset()
+                videoFreezeWatchdog.reset()
+                handleFailure(PlaybackErrors.stalled())
+                continue
+            }
+            val hasVideo = p.frames.width > 0
+            val videoActive = _ui.value.isPlaying && hasVideo && wants && !_ui.value.buffering
+            if (videoFreezeWatchdog.tick(now, position, p.frames.counter.get(), videoActive)) {
+                resumePositionMs = if (s.isLive) 0 else position
+                stopLocal(forceRebuild = true)
+                watchdog.reset()
+                videoFreezeWatchdog.reset()
                 handleFailure(PlaybackErrors.stalled())
                 continue
             }
@@ -1245,25 +1280,33 @@ class PlayerController(
         saveProgressNow()
         cancelPending()
         epgJob?.cancel()
-        stopLocal()
-        // Not releaseLease(): here it is close() that closes the connection (the stop queued above may find no
-        // player any more), so the lease goes back in the same task, after it.
         val l = lease
         lease = null
         leaseToken = null
-        released = true
         val p = player
         player = null
         _playerFlow.value = null
-        vlcExecutor.execute {
-            runCatching { p?.close() }
+        active = false
+        released = true
+        // Close on the teardown pool so a hung socket never delays shutdown, releasing the lease once closed (or after timeout).
+        if (p != null) {
+            val done = CompletableFuture.runAsync({ runCatching { p.close() } }, vlcTeardownExecutor)
+            if (l != null) {
+                app.appScope.launch(Dispatchers.IO) {
+                    runCatching { done.get(TEARDOWN_WAIT_MS, TimeUnit.MILLISECONDS) }
+                    l.release()
+                }
+            }
+        } else {
             l?.release()
         }
         vlcExecutor.shutdown()
+        vlcTeardownExecutor.shutdown()
     }
 
     private companion object {
         const val SCRUB_MIN_INTERVAL_MS = 250L
+        const val TEARDOWN_WAIT_MS = 3_000L
     }
 
     init {

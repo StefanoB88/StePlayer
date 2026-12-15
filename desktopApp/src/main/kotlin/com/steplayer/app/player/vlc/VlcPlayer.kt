@@ -318,7 +318,8 @@ class VlcPlayer(
             add("--no-video-title-show"); add("--no-osd"); add("--no-snapshot-preview")
             add("--quiet"); add("--no-lua"); add("--ignore-config")
             add("--stats") // read/demux/decode counters for the statistics panel
-            add("--http-reconnect")
+            // No --http-reconnect: silent reconnects inside libVLC collide with 1-connection servers and cause
+            // MPEG-TS PCR/PTS discontinuities (audio keeps playing while video freezes). RetryPolicy owns reconnects.
             add("--avcodec-hw=" + if (!hardwareDecoding || AppDirs.isWindows) "none" else "any")
             add("--avcodec-threads=0")
             add("--audio-time-stretch")
@@ -370,7 +371,7 @@ class VlcPlayer(
         val path = url.substringBefore('?').lowercase()
         if (!isLive && url.startsWith("http", ignoreCase = true) && !path.endsWith(".m3u8") && !path.endsWith(".mpd")) {
             vlc.libvlc_media_add_option(m, ":stream-filter=prefetch")
-            vlc.libvlc_media_add_option(m, ":prefetch-buffer-size=${readAheadMb * 1024}")
+            vlc.libvlc_media_add_option(m, ":prefetch-buffer-size=${readAheadMb.coerceIn(16, 48) * 1024}")
         }
         if (startMs > 1000 && !isLive) vlc.libvlc_media_add_option(m, ":start-time=${startMs / 1000.0}")
         frames.clear()

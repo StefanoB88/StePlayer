@@ -34,16 +34,18 @@ class StePlayerCore(platform: PlatformDependencies) {
     val sources = SourceRepository(database, platform.credentialStore, http, searchIndex)
     val epg = EpgRepository(database, driver, http, sources, platform.defaultUserAgent, searchIndex)
     val catalog = CatalogRepository(database, http, sources, platform.defaultUserAgent)
-    val sync = SyncManager(database, http, sources, epg, platform.defaultUserAgent, searchIndex)
+    /** Connection leases, error translation, reconnection and stall detection for players. */
+    val playback = PlaybackManager(sources, http, platform.defaultUserAgent)
+
+    val sync = SyncManager(database, http, sources, epg, platform.defaultUserAgent, searchIndex) {
+        playback.connections.hasPlayback()
+    }
 
     /** Global smart search across channels, movies, series and the whole TV guide. */
     val search = SmartSearch(database, searchIndex)
     val library = LibraryRepository(database)
     val streams = StreamResolver(database, sources, platform.downloadsDirectory, platform.prefersHlsLive, platform.defaultUserAgent)
     val downloads = DownloadRepository(database, streams)
-
-    /** Connection leases, error translation, reconnection and stall detection for players. */
-    val playback = PlaybackManager(sources, http, platform.defaultUserAgent)
 
     /** Subscription expiry reminders (3 days / 1 day before) and home banners. */
     val reminders = ExpiryReminders(database, sources)

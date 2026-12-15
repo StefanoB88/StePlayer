@@ -102,9 +102,9 @@ export class RetryPolicy implements RetryPolicyApi {
   nextDelayMs(error: PlaybackError): number | null {
     if (!error.retryable) return null;
     let schedule: number[];
-    if (error.kind === 'MAX_CONNECTIONS') schedule = [4_000, 10_000, 20_000]; // provider needs time to free the slot
-    else if (error.kind === 'NETWORK') schedule = [2_000, 4_000, 8_000, 15_000, 30_000];
-    else schedule = this.isLive ? [1_000, 2_000, 4_000, 8_000, 15_000] : [1_500, 4_000];
+    if (error.kind === 'MAX_CONNECTIONS') schedule = [5_000, 10_000, 20_000, 30_000]; // provider needs time to free the slot
+    else if (error.kind === 'NETWORK') schedule = [3_000, 6_000, 12_000, 20_000, 30_000];
+    else schedule = this.isLive ? [3_000, 5_000, 10_000, 15_000, 25_000] : [3_000, 6_000, 12_000, 20_000];
     const v = schedule[this.attempt++];
     return v === undefined ? null : v;
   }
@@ -127,7 +127,7 @@ export class StallWatchdog implements StallWatchdogApi {
   private lastPosition = -1;
   private lastAdvanceAt = -1;
 
-  constructor(isLive: boolean, stallTimeoutMs: number = isLive ? 12_000 : 25_000) {
+  constructor(isLive: boolean, stallTimeoutMs: number = isLive ? 15_000 : 25_000) {
     this.stallTimeoutMs = stallTimeoutMs;
   }
 
@@ -152,12 +152,12 @@ const STALLS_TO_ESCALATE = 2;
 
 export const BUFFER_NORMAL: BufferProfile = {
   name: 'Normale', minBufferMs: 15_000, maxBufferMs: 50_000, bufferForPlaybackMs: 1_500,
-  bufferForPlaybackAfterRebufferMs: 3_000, liveTargetOffsetMs: 8_000,
+  bufferForPlaybackAfterRebufferMs: 3_000, liveTargetOffsetMs: 10_000,
 };
-/** Big reserve once playing, but starts as fast as NORMAL-ish (2 s / 5 s after a rebuffer). */
+/** Big reserve once playing, bounded so IPTV servers don't close idle TCP sockets (nginx ~60 s timeout). */
 export const BUFFER_LARGE: BufferProfile = {
-  name: 'Grande', minBufferMs: 30_000, maxBufferMs: 120_000, bufferForPlaybackMs: 2_000,
-  bufferForPlaybackAfterRebufferMs: 5_000, liveTargetOffsetMs: 20_000,
+  name: 'Grande', minBufferMs: 25_000, maxBufferMs: 75_000, bufferForPlaybackMs: 2_000,
+  bufferForPlaybackAfterRebufferMs: 5_000, liveTargetOffsetMs: 16_000,
 };
 
 /**

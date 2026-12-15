@@ -190,10 +190,10 @@ export class SyncManager {
       const db = this.ctx.db;
       const writer = new BatchWriter(db);
       const index = new CatalogIndexBuilder();
-      // Category lists are small: fetched together. Big lists are streamed one at a time.
-      const [liveCats, vodCats, seriesCats] = await Promise.all([
-        client.liveCategories(), client.vodCategories(), client.seriesCategories(),
-      ]);
+      // Fetch category lists sequentially to avoid tripping rate limits on strict Xtream panels.
+      const liveCats = await client.liveCategories();
+      const vodCats = await client.vodCategories();
+      const seriesCats = await client.seriesCategories();
       const putCategories = (t: ContentType, list: CategoryDto[]): void => {
         list.forEach((c, i) => {
           if (c.categoryId == null) return;

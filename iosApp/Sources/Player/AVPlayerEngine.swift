@@ -49,6 +49,14 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     var onTracksChanged: (() -> Void)?
     /// False when VLC already failed on this stream: tracks only VLC could play are then left out of the list.
     var listsUnplayableAudio = true
+    /// False on 1-connection IPTV sources: never fire a parallel HTTP request to the live stream URL (`MuxedAudioProbe`)
+    /// while AVPlayer already holds the account's single connection slot.
+    var allowsExtraProbes = true
+    /// Continuous video health (catches lost layer or sustained video frame drops while audio keeps playing).
+    private var layerUnreadySeconds = 0
+    private var lastDroppedVideoFrames = 0
+    private var heavyDropStreakSeconds = 0
+    private(set) var isVideoRendererStuck = false
     /// The stream being played (headers and container for the muxed-audio probe).
     private var stream: PlayableStream?
     /// The channel's audio streams found inside its HLS segments (empty: none looked for, or a single one).
@@ -94,6 +102,9 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
     var isBuffering: Bool { player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
     var isPaused: Bool { !scrubbing && player.currentItem?.status == .readyToPlay && player.timeControlStatus == .paused }
     var isExternalPlaybackActive: Bool { player.isExternalPlaybackActive }
+    var hasVideoTrack: Bool {
+        player.currentItem?.tracks.contains { $0.assetTrack?.mediaType == .video } ?? false
+    }
     var currentTime: Double {
         let t = player.currentTime().seconds
         return t.isFinite ? t : 0
@@ -108,6 +119,10 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         hasFailed = false
         failedReported = false
         didPlay = false
+        isVideoRendererStuck = false
+        layerUnreadySeconds = 0
+        lastDroppedVideoFrames = 0
+        heavyDropStreakSeconds = 0
         self.stream = stream
         guard let url = PlaybackURL.make(stream.url) else {
             report(EngineFailure(message: "Indirizzo dello stream non valido"))
@@ -164,7 +179,9 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         checksTask?.cancel()
         checksTask = Task { @MainActor [weak self] in
             var waited = 0, played = 0
-            // Ends once checked; a paused or buffering item simply isn't checked yet (no deadline).
+            var initialCheckDone = false
+            // Keeps monitoring after the initial 3 s decoding check so mid-stream video freezes (lost layer or
+            // sustained frame drops while audio continues) are detected and recovered.
             while true {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, self.player.currentItem === item, !self.failedReported else { return }
@@ -177,12 +194,45 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
                     continue
                 }
                 guard item.status == .readyToPlay else { return } // .failed is reported by the observer
-                if self.player.timeControlStatus == .playing { played += 1 }
-                guard played >= 3, self.canVerifyDecoding else { continue } // 3 s of real playback, on screen
-                if let problem = self.decodingProblem(item) {
-                    self.report(EngineFailure(message: problem, unsupported: true))
+                if !initialCheckDone {
+                    if self.player.timeControlStatus == .playing { played += 1 }
+                    guard played >= 3, self.canVerifyDecoding else { continue } // 3 s of real playback, on screen
+                    if let problem = self.decodingProblem(item) {
+                        self.report(EngineFailure(message: problem, unsupported: true))
+                        return
+                    }
+                    initialCheckDone = true
+                    self.lastDroppedVideoFrames = item.accessLog()?.events.last?.numberOfDroppedVideoFrames ?? 0
+                    continue
                 }
-                return
+                guard self.player.timeControlStatus == .playing, self.canVerifyDecoding, self.hasVideoTrack else {
+                    self.layerUnreadySeconds = 0
+                    self.heavyDropStreakSeconds = 0
+                    continue
+                }
+                if !self.layerView.playerLayer.isReadyForDisplay {
+                    self.layerUnreadySeconds += 1
+                    if self.layerUnreadySeconds >= 5 {
+                        self.isVideoRendererStuck = true
+                        return
+                    }
+                } else {
+                    self.layerUnreadySeconds = 0
+                }
+                if let dropped = item.accessLog()?.events.last?.numberOfDroppedVideoFrames, dropped >= 0 {
+                    let delta = dropped - self.lastDroppedVideoFrames
+                    self.lastDroppedVideoFrames = dropped
+                    // Dropping >= 12 frames/sec for 6 consecutive seconds means video output is frozen/hopelessly behind audio.
+                    if delta >= 12 {
+                        self.heavyDropStreakSeconds += 1
+                        if self.heavyDropStreakSeconds >= 6 {
+                            self.isVideoRendererStuck = true
+                            return
+                        }
+                    } else {
+                        self.heavyDropStreakSeconds = 0
+                    }
+                }
             }
         }
     }
@@ -329,6 +379,10 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
         if scrubbing { scrubbing = false; scrubGeneration += 1; scrubSeeking = false; scrubTarget = nil }
         checksTask?.cancel()
         checksTask = nil
+        isVideoRendererStuck = false
+        layerUnreadySeconds = 0
+        lastDroppedVideoFrames = 0
+        heavyDropStreakSeconds = 0
         muxedTask?.cancel()
         muxedTask = nil
         muxedAudio = []
@@ -613,6 +667,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine {
             muxedAudio = known
             return
         }
+        guard allowsExtraProbes else { return }
         muxedTask = Task { @MainActor [weak self] in
             // With audio renditions (or several file tracks) AVPlayer already offers the choice.
             if let options = try? await item.asset.loadMediaSelectionGroup(for: .audible)?.options, options.count > 1 { return }

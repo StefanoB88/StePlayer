@@ -33,8 +33,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -53,6 +51,7 @@ class SyncManager internal constructor(
     private val epg: EpgRepository,
     private val defaultUserAgent: String,
     private val searchIndex: SearchIndex,
+    private val isPlaybackActive: () -> Boolean = { false },
 ) {
     private val q get() = db.schemaQueries
     private val mutex = Mutex()
@@ -70,6 +69,7 @@ class SyncManager internal constructor(
      */
     @Throws(Throwable::class)
     suspend fun refreshAccount(sourceId: Long, minIntervalMs: Long = 60_000L) {
+        if (isPlaybackActive()) return
         val source = sources.byId(sourceId) ?: return
         if (source.type != SourceType.XTREAM || mutex.isLocked) return
         val now = nowMillis()
@@ -91,6 +91,7 @@ class SyncManager internal constructor(
     /** Syncs only if the catalog is older than [maxAgeMs] (default 12h). Safe to call on every app start. */
     @Throws(Throwable::class)
     suspend fun syncIfStale(sourceId: Long, maxAgeMs: Long = 12 * 60 * 60 * 1000L) {
+        if (isPlaybackActive()) return
         val source = sources.byId(sourceId) ?: return
         val last = source.lastSyncAt ?: 0
         if (nowMillis() - last > maxAgeMs) sync(sourceId)
@@ -124,7 +125,7 @@ class SyncManager internal constructor(
         }
     }
 
-    private suspend fun syncXtream(source: Source) = coroutineScope {
+    private suspend fun syncXtream(source: Source) {
         val creds = sources.xtreamCredentials(source)
             ?: throw XtreamException("Username e password mancanti: modifica la lista e inseriscili.", XtreamException.Kind.INVALID_CREDENTIALS)
         val client = XtreamClient(http, creds, source.userAgent ?: defaultUserAgent)
@@ -141,17 +142,11 @@ class SyncManager internal constructor(
             )
         }
 
-        // Fetch in parallel, persist sequentially (SQLite has a single writer anyway).
-        val liveCats = async { client.liveCategories() }
-        val vodCats = async { client.vodCategories() }
-        val seriesCats = async { client.seriesCategories() }
-        val live = async { client.liveStreams() }
-        val vod = async { client.vodStreams() }
-        val series = async { client.series() }
-
+        // Fetch sequentially section by section: firing 6 simultaneous player_api.php calls trips rate limits /
+        // temporary IP bans on strict Xtream/XUI.one panels and spikes memory on low-RAM TV boxes.
         _state.value = SyncState.Running(SyncStep.LIVE, 0.1f)
-        val liveList = live.await()
-        val liveCatList = liveCats.await()
+        val liveCatList = client.liveCategories()
+        val liveList = client.liveStreams()
         withContext(Dispatchers.IO) {
             db.transaction {
                 q.deleteCategories(source.id, ContentType.LIVE.name)
@@ -175,8 +170,8 @@ class SyncManager internal constructor(
         }
 
         _state.value = SyncState.Running(SyncStep.MOVIES, 0.35f)
-        val vodList = vod.await()
-        val vodCatList = vodCats.await()
+        val vodCatList = client.vodCategories()
+        val vodList = client.vodStreams()
         withContext(Dispatchers.IO) {
             db.transaction {
                 q.deleteCategories(source.id, ContentType.MOVIE.name)
@@ -199,8 +194,8 @@ class SyncManager internal constructor(
         }
 
         _state.value = SyncState.Running(SyncStep.SERIES, 0.6f)
-        val seriesList = series.await()
-        val seriesCatList = seriesCats.await()
+        val seriesCatList = client.seriesCategories()
+        val seriesList = client.series()
         withContext(Dispatchers.IO) {
             db.transaction {
                 q.deleteCategories(source.id, ContentType.SERIES.name)

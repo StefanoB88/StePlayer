@@ -63,6 +63,7 @@ import com.steplayer.shared.playback.PlaybackErrorKind
 import com.steplayer.shared.playback.PlaybackErrors
 import com.steplayer.shared.playback.RetryPolicy
 import com.steplayer.shared.playback.StallWatchdog
+import com.steplayer.shared.playback.VideoFreezeWatchdog
 import com.steplayer.shared.zap.ChannelZapper
 import com.steplayer.shared.playback.BufferProfile
 import com.steplayer.shared.playback.SessionState
@@ -95,6 +96,7 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /** Playback position, polled twice a second while visible (kept apart from [PlayerUiState]). */
 @Immutable
@@ -255,6 +257,12 @@ class PlayerController(
 
     private var retryPolicy: RetryPolicy = core.playback.retryPolicy(false)
     private var watchdog: StallWatchdog = core.playback.stallWatchdog(false)
+    private var videoFreezeWatchdog: VideoFreezeWatchdog = core.playback.videoFreezeWatchdog(false)
+    private val renderedVideoFrames = AtomicLong(0L)
+    @Volatile private var activeVideoDecoderName: String? = null
+    private var videoFreezeCount = 0
+    private var behindLiveRetries = 0
+    private var needsPlayerRebuild = false
     private var healthySince = 0L
 
     private var openJob: Job? = null
@@ -320,6 +328,7 @@ class PlayerController(
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
+                setVideoFrameMetadataListener { _, _, _, _ -> renderedVideoFrames.incrementAndGet() }
                 // "Adatta frequenza schermo": 0 off, 1 only if seamless (default), 2 always (handled by the Activity).
                 setVideoChangeFrameRateStrategy(
                     if (app.isTv && app.prefs.frameRateMode == 1) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
@@ -329,6 +338,19 @@ class PlayerController(
     }
 
     private val analytics = object : AnalyticsListener {
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            activeVideoDecoderName = decoderName
+        }
+
+        override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+            renderedVideoFrames.incrementAndGet()
+        }
+
         override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
             this@PlayerController.droppedFrames += droppedFrames
         }
@@ -338,10 +360,11 @@ class PlayerController(
         }
     }
 
-    /** New buffer profile → new LoadControl → new ExoPlayer (only between streams, never mid-stream). */
+    /** New buffer profile (or recovery from a wedged video decoder) → fresh ExoPlayer between streams. */
     private fun ensureProfile() {
         val profile = app.bufferAdvisor(settings.bufferMode).profile()
-        if (profile == currentProfile) return
+        if (profile == currentProfile && !needsPlayerRebuild) return
+        needsPlayerRebuild = false
         currentProfile = profile
         exo.removeListener(listener)
         exo.removeAnalyticsListener(analytics)
@@ -367,6 +390,9 @@ class PlayerController(
         manualText = false
         contentKey = null
         audioRecoveries = 0
+        videoFreezeCount = 0
+        behindLiveRetries = 0
+        activeVideoDecoderName = null
         failedDecoders.clear()
         if (failedAudio.isNotEmpty()) {
             failedAudio.clear()
@@ -438,6 +464,9 @@ class PlayerController(
         _ui.update { it.copy(hasLastChannel = zapper?.lastChannel != null) }
         showChannelInfo(ch)
         retryPolicy = core.playback.retryPolicy(true)
+        videoFreezeCount = 0
+        behindLiveRetries = 0
+        activeVideoDecoderName = null
         val s = withContext(Dispatchers.Default) { core.streams.live(ch) }
         startStream(s, 0)
         core.library.saveProgress(ch.sourceId, ContentType.LIVE, ch.id, null, ch.name, null, ch.logo, 0, 0)
@@ -517,6 +546,8 @@ class PlayerController(
             if (!acquireLease(if (casting) "Chromecast" else _ui.value.title)) return
         }
         watchdog = core.playback.stallWatchdog(s.isLive)
+        videoFreezeWatchdog = core.playback.videoFreezeWatchdog(s.isLive)
+        renderedVideoFrames.set(0L)
         healthySince = 0
         hadBeenReady = false
         stallReported = false
@@ -736,7 +767,11 @@ class PlayerController(
                 return
             }
             if (hasCause<BehindLiveWindowException>(error)) {
-                launchStart(s, 0)
+                if (behindLiveRetries++ == 0) {
+                    launchStart(s, 0)
+                } else {
+                    handleFailure(PlaybackErrors.stalled())
+                }
                 return
             }
             // An audio track the device cannot decode (common in MKV files): play another one, or none,
@@ -1293,7 +1328,7 @@ class PlayerController(
             val s = stream ?: continue
             if (released || casting || (lease == null && !s.isLocal())) { healthySince = 0; continue }
             // Dragging the seek bar: the position jumps and playback is suppressed, which is not a stall.
-            if (exo.isScrubbingModeEnabled) { watchdog.reset(); healthySince = 0; continue }
+            if (exo.isScrubbingModeEnabled) { watchdog.reset(); videoFreezeWatchdog.reset(); healthySince = 0; continue }
             if (_ui.value.statsVisible) updateStats()
             // Rebuffer > 1 s counts as a stall for the stats and the buffer advisor.
             if (bufferingSince > 0 && !stallReported && now - bufferingSince > 1_000 && exo.playbackState == Player.STATE_BUFFERING) {
@@ -1311,12 +1346,35 @@ class PlayerController(
                 stopLocal()
                 releaseLease()
                 watchdog.reset()
+                videoFreezeWatchdog.reset()
+                handleFailure(PlaybackErrors.stalled())
+                continue
+            }
+            val hasVideo = exo.videoFormat != null || exo.currentTracks.containsType(C.TRACK_TYPE_VIDEO)
+            val videoActive = exo.isPlaying && hasVideo && foreground && !casting && state == Player.STATE_READY
+            if (videoFreezeWatchdog.tick(now, exo.currentPosition, renderedVideoFrames.get(), videoActive)) {
+                resumePositionMs = if (s.isLive) 0 else exo.currentPosition
+                videoFreezeCount++
+                val stuckDecoder = activeVideoDecoderName
+                // Rebuild ExoPlayer so a wedged MediaCodec/Surface is fully released; if it freezes again on the
+                // same content, skip that decoder so Media3 falls back to the next (usually software) decoder.
+                needsPlayerRebuild = true
+                if (videoFreezeCount >= 2 && stuckDecoder != null && failedDecoders.size < MAX_DECODER_RECOVERIES) {
+                    failedDecoders.add(stuckDecoder)
+                    Log.w("StePlayer", "video frozen repeatedly on $stuckDecoder: falling back to another decoder")
+                } else {
+                    Log.w("StePlayer", "video frozen while audio playing (decoder=$stuckDecoder): reconnecting")
+                }
+                stopLocal()
+                releaseLease()
+                watchdog.reset()
+                videoFreezeWatchdog.reset()
                 handleFailure(PlaybackErrors.stalled())
                 continue
             }
             if (exo.isPlaying) {
                 if (healthySince == 0L) healthySince = now
-                else if (now - healthySince > 30_000) { retryPolicy.reset(); healthySince = now }
+                else if (now - healthySince > 30_000) { retryPolicy.reset(); behindLiveRetries = 0; healthySince = now }
             } else healthySince = 0
         }
     }

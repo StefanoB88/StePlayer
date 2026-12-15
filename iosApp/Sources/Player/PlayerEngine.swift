@@ -35,6 +35,12 @@ protocol PlayerEngine: AnyObject {
     /// Seconds, 0 when unknown or live.
     var duration: Double { get }
     var hasFailed: Bool { get }
+    /// True when the loaded stream carries a video track (false for audio-only radio).
+    var hasVideoTrack: Bool { get }
+    /// Monotonic count of rendered/displayed video frames when the engine exposes it (nil = unavailable).
+    var renderedVideoFrames: Int64? { get }
+    /// True when the engine's video surface/decoder is known to be stuck while audio plays on.
+    var isVideoRendererStuck: Bool { get }
 
     var onEnded: (() -> Void)? { get set }
     var onError: ((EngineFailure) -> Void)? { get set }
@@ -118,6 +124,9 @@ enum PictureInPictureSupport {
 
 extension PlayerEngine {
     func setAspect(_ mode: Int) {}
+    var hasVideoTrack: Bool { false }
+    var renderedVideoFrames: Int64? { nil }
+    var isVideoRendererStuck: Bool { false }
 }
 
 /// The audio list as the player shows it: EVERY track the stream carries, named with the shared rules

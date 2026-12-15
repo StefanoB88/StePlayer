@@ -37,7 +37,11 @@ object EpisodeEnding {
  * Reopening at once takes a few seconds and is at the live edge.
  */
 object BackgroundPause {
-    const val VOD_KEEP_MS = 10 * 60_000L
+    /**
+     * Kept under 60 s so single-connection IPTV accounts aren't held open when switching devices
+     * and the provider's idle-socket timeout (commonly 60 s on nginx) doesn't leave a half-open stream.
+     */
+    const val VOD_KEEP_MS = 45_000L
     const val LIVE_KEEP_MS = 4_000L
 
     fun keepLoadedMs(isLive: Boolean): Long = if (isLive) LIVE_KEEP_MS else VOD_KEEP_MS
